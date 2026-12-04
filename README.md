@@ -26,7 +26,7 @@ WindowsStorageSense-Setup.exe   (NSIS installer)
                    └─ *.dll / *.pyd   (all Python C-extensions bundled)
 ```
 
-On launch Electron starts `resources/backend/main.exe`, waits for it to respond on `/health`, then shows the main window.  No Python installation required on the end-user's machine.
+On launch Electron generates a random per-launch API token, starts `resources/backend/main.exe` with it, waits for that backend to answer on `/health` (and to prove it holds the token), then shows the main window. No Python installation required on the end-user's machine.
 
 ---
 
@@ -39,16 +39,16 @@ On launch Electron starts `resources/backend/main.exe`, waits for it to respond 
 | 3 | **System Monitor** | Live CPU/RAM/disk I/O/network gauges + sparklines updated every 2 s |
 | 4 | **File Explorer** | Browse, copy, cut, paste, rename, delete, search — fully keyboard-driven |
 | 5 | **Smart Optimizer** | Empty folder finder, similar folder merger, C-drive hog analysis, SSD/HDD placement |
-| 6 | **Media Organizer** | Detect, preview, and batch-organize photos/videos/music by date/type |
-| 7 | **Downloads Manager** | Manage and clean the Downloads folder; delete stale items |
-| 8 | **Junk Cleaner** | Windows temp, recycle bin, browser caches, log files — sends to Recycle Bin |
-| 9 | **Duplicate Finder** | Content-hash deduplication; keeps original, removes copies |
-| 10 | **Quick Transfer** | LAN/WiFi file transfer + internet upload (file.io) |
-| 11 | **Startup Manager** | Disable/enable startup programs |
-| 12 | **Uninstaller** | Remove apps + leftover registry/file artifacts |
+| 6 | **Media Organizer** | Preview, then move photos/videos/music into your Pictures/Videos/Music libraries (never from system, program or app-data folders) |
+| 7 | **Downloads Manager** | Sort the Downloads folder by type and recycle stale items, both with a preview first |
+| 8 | **Junk Cleaner** | Temp files older than a day, thumbnail cache, Windows Update and Delivery Optimization caches, error reports, crash dumps, browser and package-manager caches, Recycle Bin |
+| 9 | **Duplicate Finder** | Size + content-hash matching; re-verifies every file before removing it and always keeps one copy |
+| 10 | **Quick Transfer** | LAN/WiFi file sharing behind a link with a random token, plus optional upload to file.io |
+| 11 | **Startup Manager** | Enable/disable startup programs the same way Task Manager does, so changes show up in both |
+| 12 | **Uninstaller** | Run an app's registered uninstaller, then review leftover folders (recycled on request) and registry keys (listed only) |
 | 13 | **Games Library** | Detect Steam/Origin games, show sizes |
 | 14 | **Drive Advisor** | SSD vs HDD placement recommendations |
-| 15 | **One-Click Cleanup** | Junk + empty folders removed in a single click |
+| 15 | **One-Click Cleanup** | Shows what it would remove (junk + empty folders in your own folders), then cleans after you confirm |
 | 16 | **HTML Report Export** | Self-contained analysis report opened in system browser |
 | 17 | **Command Palette** | Ctrl+K fuzzy-search navigation across all pages |
 | 18 | **Toast Notifications** | Success/error/warning/info slide-in toasts |
@@ -61,7 +61,7 @@ On launch Electron starts `resources/backend/main.exe`, waits for it to respond 
 
 ### Prerequisites (Windows)
 
-- **Python 3.9+** — [python.org](https://www.python.org/downloads/)
+- **Python 3.11+** — [python.org](https://www.python.org/downloads/)
 - **Node.js 18+** — [nodejs.org](https://nodejs.org/)
 - **Git**
 
@@ -74,9 +74,10 @@ On launch Electron starts `resources/backend/main.exe`, waits for it to respond 
 
 This will:
 1. Install Pillow and generate `frontend/public/icon.ico` + `tray-icon.png`
-2. Install Python deps + PyInstaller; compile `backend/dist/main/main.exe`
-3. Install npm deps; build the React app with Vite
-4. Run electron-builder to produce `frontend/dist-electron/WindowsStorageSense Setup 3.0.0.exe`
+2. Run the backend test suite (skip with `-SkipTests`)
+3. Install Python deps + PyInstaller; compile `backend/dist/main/main.exe`
+4. Install npm deps; build the React app with Vite
+5. Run electron-builder to produce `frontend/dist-electron/WindowsStorageSense Setup 3.1.0.exe`
 
 ### Manual steps
 
@@ -107,11 +108,11 @@ npm run build:electron
 Push a version tag to trigger an automated build and GitHub Release:
 
 ```bash
-git tag v3.0.0
-git push origin v3.0.0
+git tag v3.1.0
+git push origin v3.1.0
 ```
 
-The workflow in `.github/workflows/build.yml` builds on `windows-latest` and attaches the `.exe` installer to the release automatically.
+The workflow in `.github/workflows/build.yml` runs the backend tests on `windows-latest`, builds only if they pass, and attaches the `.exe` installer to the release automatically. It can also be started by hand from the Actions tab (`workflow_dispatch`).
 
 ---
 
@@ -127,6 +128,24 @@ cd frontend && npm install && cd ..
 # Run in dev mode (hot-reload React + live backend)
 cd frontend && npm run dev
 ```
+
+### Tests
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+The suite covers every code path that deletes or moves files, plus the API's
+authentication. It runs against a fake Windows folder layout in a temp
+directory and a fake Recycle Bin, so it never touches real files and also
+runs on Linux/macOS. Registry access is faked the same way.
+
+Every delete endpoint accepts `dry_run: true`, which reports exactly what
+would be removed (and why anything would be skipped) without touching the
+disk. The UI uses it for its preview-then-confirm steps (One-Click Cleanup,
+Downloads organize / stale clean-up).
 
 ---
 
@@ -171,9 +190,31 @@ If you are on Windows 7/8 you may need to install [WMF 5.1](https://www.microsof
 
 ---
 
-## Security
+## Security and safety
 
-- All data is stored locally in SQLite at `%LOCALAPPDATA%\WindowsStorageSense\`
-- No telemetry, no network calls except local `127.0.0.1:8765`
-- Deletions always go to the Windows Recycle Bin (via `send2trash`)
-- System directories (`C:\Windows`, `C:\Program Files`, etc.) are permanently blocked from modification
+- **Local only.** The backend listens on `127.0.0.1:8765` and only accepts
+  requests that carry the random token Electron generates at each launch, so
+  other programs and web pages on the machine cannot drive it. Requests with a
+  foreign `Host` header are rejected (no DNS rebinding) and the API docs are
+  turned off.
+- **Data.** Scan results are stored in SQLite at
+  `%LOCALAPPDATA%\WindowsStorageSense\`; only the two most recent scans are
+  kept. No telemetry.
+- **Network.** The app makes no outbound connections except when you use
+  *Quick Transfer → internet upload*, which sends the one file you picked to
+  file.io. LAN sharing only serves the files you chose, and only to someone
+  who has the link (it contains a random token); stop sharing to close it.
+- **Deleting.** Everything the app removes goes to the Recycle Bin (via
+  `send2trash`), with two exceptions it tells you about first:
+  *Empty Recycle Bin* in the Junk Cleaner is permanent, and items Windows
+  could not put in the Recycle Bin (on removable/network drives, or larger
+  than the bin) are skipped instead of being deleted.
+  Note that junk moved to the Recycle Bin only frees space once the bin is
+  emptied.
+- **Protected locations.** `C:\Windows`, `Program Files`, the app's own data
+  folder and drive-root system folders are never modified. User-profile and
+  AppData folders themselves can't be removed, and tidy-up features (empty
+  folders, media organizer) never reach into AppData, ProgramData, hidden
+  folders or package folders such as `node_modules`.
+- **Uninstaller.** The uninstall command is always read from the registry by
+  the backend; the UI cannot supply a command to run.
