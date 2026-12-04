@@ -6,20 +6,21 @@
 .DESCRIPTION
     Steps performed:
       1. Generate icon.ico / tray-icon.png via Pillow
-      2. Compile Python backend with PyInstaller -> backend/dist/main/main.exe
-      3. Build React frontend with Vite -> frontend/dist/
-      4. Package everything with electron-builder -> NSIS installer
+      2. Run the backend test suite (pytest)
+      3. Compile Python backend with PyInstaller -> backend/dist/main/main.exe
+      4. Build React frontend with Vite -> frontend/dist/
+      5. Package everything with electron-builder -> NSIS installer
 
 .USAGE
     # From the repository root:
     .\scripts\build-win.ps1
 
     # Skip specific steps (for re-runs):
-    .\scripts\build-win.ps1 -SkipIcons -SkipPyInstaller
+    .\scripts\build-win.ps1 -SkipIcons -SkipTests -SkipPyInstaller
 
 .NOTES
     Requirements:
-      - Python 3.9+ in PATH
+      - Python 3.11+ in PATH
       - Node.js 18+ in PATH
       - python -m pip install pyinstaller Pillow (done automatically)
       - npm install (done automatically)
@@ -27,6 +28,7 @@
 
 param(
     [switch]$SkipIcons,
+    [switch]$SkipTests,
     [switch]$SkipPyInstaller,
     [switch]$SkipFrontend,
     [switch]$SkipElectron
@@ -69,6 +71,8 @@ Step "Checking prerequisites"
 
 $python = Get-Command python -ErrorAction SilentlyContinue
 if (-not $python) { Die "Python not found in PATH." }
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+if ($LASTEXITCODE -ne 0) { Die "Python 3.11 or newer is required (found $(python --version))." }
 Ok "Python: $(python --version)"
 
 $node = Get-Command node -ErrorAction SilentlyContinue
@@ -80,17 +84,33 @@ Ok "Node.js: $(node --version)"
 if (-not $SkipIcons) {
     Step "Generating icons"
     python -m pip install Pillow --quiet
+    if ($LASTEXITCODE -ne 0) { Die "pip install Pillow failed." }
     python "$ScriptsDir\generate-icon.py"
     if ($LASTEXITCODE -ne 0) { Die "Icon generation failed." }
     Ok "Icons written to frontend/public/"
 }
 
-# -- 2. PyInstaller (Python backend -> main.exe) --------------------------------
+# -- 2. Backend tests -----------------------------------------------------------
+
+if (-not $SkipTests) {
+    Step "Running backend tests"
+    python -m pip install -r "$BackendDir\requirements-dev.txt" --quiet
+    if ($LASTEXITCODE -ne 0) { Die "pip install (requirements-dev.txt) failed." }
+    Set-Location $BackendDir
+    python -m pytest -q
+    if ($LASTEXITCODE -ne 0) { Set-Location $Root; Die "Backend tests failed." }
+    Ok "Backend tests passed"
+    Set-Location $Root
+}
+
+# -- 3. PyInstaller (Python backend -> main.exe) --------------------------------
 
 if (-not $SkipPyInstaller) {
     Step "Installing Python dependencies"
     python -m pip install -r "$BackendDir\requirements.txt" --quiet
+    if ($LASTEXITCODE -ne 0) { Die "pip install (requirements.txt) failed." }
     python -m pip install pyinstaller --quiet
+    if ($LASTEXITCODE -ne 0) { Die "pip install pyinstaller failed." }
     Ok "Python deps installed"
 
     Step "Compiling Python backend with PyInstaller"
@@ -101,7 +121,7 @@ if (-not $SkipPyInstaller) {
     Set-Location $Root
 }
 
-# -- 3. React/Vite frontend ----------------------------------------------------
+# -- 4. React/Vite frontend ----------------------------------------------------
 
 if (-not $SkipFrontend) {
     Step "Installing npm dependencies"
@@ -117,7 +137,7 @@ if (-not $SkipFrontend) {
     Set-Location $Root
 }
 
-# -- 4. Electron Builder (NSIS installer) -------------------------------------
+# -- 5. Electron Builder (NSIS installer) -------------------------------------
 
 if (-not $SkipElectron) {
     Step "Building Windows installer with electron-builder"
