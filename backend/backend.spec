@@ -8,12 +8,15 @@ Run from the `backend/` directory:
 Output: backend/dist/main/main.exe  (one-directory bundle)
 """
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
 block_cipher = None
 
 a = Analysis(
     ['main.py'],
     pathex=['.'],
-    binaries=[],
+    # Native libraries shipped inside these wheels (libheif, LibRaw).
+    binaries=collect_dynamic_libs('pillow_heif') + collect_dynamic_libs('rawpy'),
     datas=[],
     hiddenimports=[
         # uvicorn internals not auto-detected
@@ -51,6 +54,8 @@ a = Analysis(
         'psutil._pswindows',
         # Misc
         'send2trash',
+        # Viewers
+        'PIL', 'pillow_heif', 'rawpy', 'numpy', 'charset_normalizer',
         # APScheduler
         'apscheduler',
         'apscheduler.schedulers',
@@ -75,9 +80,7 @@ a = Analysis(
     excludes=[
         # Exclude things we definitely don't need to reduce exe size
         'tkinter',
-        'PIL',
         'matplotlib',
-        'numpy',
         'pandas',
         'scipy',
         'notebook',

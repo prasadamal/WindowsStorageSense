@@ -42,7 +42,7 @@
   "build": {
     "appId": "com.windowsstoragesense.app",
     "productName": "WindowsStorageSense",
-    "copyright": "Copyright \u00a9 2025 WindowsStorageSense",
+    "copyright": "Copyright © 2025 WindowsStorageSense",
     "directories": {
       "output": "dist-electron",
       "buildResources": "public"
@@ -56,6 +56,13 @@
       {
         "from": "../backend/dist/main",
         "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../backend/tools",
+        "to": "tools",
         "filter": [
           "**/*"
         ]

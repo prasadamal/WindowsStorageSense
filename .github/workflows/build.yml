@@ -41,6 +41,9 @@ jobs:
 
       # Every delete path, the path-safety rules and the API token check are
       # covered here. The build below only runs if these pass.
+      - name: Fetch bundled FFmpeg and 7-Zip (pinned, hash-checked)
+        run: python scripts/fetch-tools.py
+
       - name: Run tests
         working-directory: backend
         run: python -m pytest -q
@@ -82,6 +85,9 @@ jobs:
       - name: Install Python dependencies
         working-directory: backend
         run: python -m pip install -r requirements.txt pyinstaller --quiet
+
+      - name: Fetch bundled FFmpeg and 7-Zip (pinned, hash-checked)
+        run: python scripts/fetch-tools.py
 
       - name: Compile backend with PyInstaller
         working-directory: backend

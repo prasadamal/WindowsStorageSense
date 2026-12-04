@@ -10,7 +10,6 @@ Run:  uvicorn main:app --host 127.0.0.1 --port 8765
 import argparse
 import logging
 import os
-import secrets
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -19,7 +18,7 @@ from typing import Optional, Any
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -56,25 +55,16 @@ import deep_analyzer as da
 import internet_transfer as it_
 import system_monitor as sm
 import report_exporter as re_
+from auth import TOKEN_HEADER, TokenAuthMiddleware, token_ok
+from viewer_api import router as viewer_router
+from archive_api import router as archive_router
 
 APP_VERSION = "3.1.0"
 logger = logging.getLogger("storageSense")
 
 # ---------------------------------------------------------------------------
-# Local API authentication
+# Local API authentication: see auth.py
 # ---------------------------------------------------------------------------
-# The Electron shell generates a random token for every launch and passes it
-# in WSS_API_TOKEN. Every request must carry it in the X-WSS-Token header.
-# Without this, any web page open in a browser could drive this API (it
-# listens on a fixed localhost port) and delete or upload the user's files.
-
-TOKEN_HEADER = "X-WSS-Token"
-API_TOKEN = os.environ.get("WSS_API_TOKEN") or ""
-if not API_TOKEN:
-    API_TOKEN = secrets.token_urlsafe(32)
-    if sys.stderr:  # None in a windowed PyInstaller build
-        print(f"[backend] WSS_API_TOKEN not set; generated one for this run: {API_TOKEN}",
-              file=sys.stderr)
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 ALLOWED_ORIGINS = [
@@ -83,12 +73,10 @@ ALLOWED_ORIGINS = [
     "http://localhost:3000",   # Vite dev server
     "http://127.0.0.1:3000",
 ]
-UNAUTHENTICATED_PATHS = {"/health"}
 
 
 def _token_ok(request: Request) -> bool:
-    supplied = request.headers.get(TOKEN_HEADER, "")
-    return bool(supplied) and secrets.compare_digest(supplied, API_TOKEN)
+    return token_ok(request.headers)
 
 
 # ---------------------------------------------------------------------------
@@ -142,23 +130,21 @@ app = FastAPI(
 )
 
 
-@app.middleware("http")
-async def require_token(request: Request, call_next):
-    if request.method != "OPTIONS" and request.url.path not in UNAUTHENTICATED_PATHS:
-        if not _token_ok(request):
-            return JSONResponse({"detail": "Missing or invalid API token"}, status_code=401)
-    return await call_next(request)
-
-
-# Added last = outermost: host check first, then CORS (which answers preflights).
+# Added last = outermost: host check first, then CORS (which answers
+# preflights), then the token / signed-URL check.
+app.add_middleware(TokenAuthMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", TOKEN_HEADER],
+    allow_headers=["Content-Type", "Range", TOKEN_HEADER],
+    # pdf.js and media elements need these to use byte-range requests.
+    expose_headers=["Accept-Ranges", "Content-Range", "Content-Length"],
 )
+app.include_router(viewer_router)
+app.include_router(archive_router)
 
 
 # ---------------------------------------------------------------------------

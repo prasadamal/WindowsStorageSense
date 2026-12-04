@@ -90,6 +90,13 @@ if (-not $SkipIcons) {
     Ok "Icons written to frontend/public/"
 }
 
+# -- 1b. Bundled FFmpeg + 7-Zip (pinned, hash-checked) -------------------------
+
+Step "Fetching bundled FFmpeg and 7-Zip"
+python "$ScriptsDir\fetch-tools.py"
+if ($LASTEXITCODE -ne 0) { Die "Fetching FFmpeg / 7-Zip failed." }
+Ok "Tools ready in backend/tools/"
+
 # -- 2. Backend tests -----------------------------------------------------------
 
 if (-not $SkipTests) {

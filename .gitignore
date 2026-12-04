@@ -48,3 +48,7 @@ npm-debug.log*
 # Windows
 *.lnk
 *.bat.bak
+
+# Bundled third-party tools (fetched by scripts/fetch-tools.py)
+backend/tools/
+.tools-cache/
