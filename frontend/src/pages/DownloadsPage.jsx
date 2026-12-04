@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Download, RefreshCw, Trash2, FolderOpen } from 'lucide-react';
 import api from '../api';
-import { formatBytes, formatRelativeDate, CATEGORY_ICONS } from '../utils';
+import { formatBytes, formatRelativeDate, CATEGORY_ICONS, reportDeleteResult } from '../utils';
+import { useToast } from '../components/Toast';
 
 export default function DownloadsPage() {
+  const { toast } = useToast();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [category, setCategory] = useState('All');
@@ -23,18 +25,40 @@ export default function DownloadsPage() {
   }, []);
 
   const handleOrganize = async () => {
-    if (!window.confirm('Auto-organize Downloads folder into subfolders by file type?')) return;
     setOrganizing(true);
     try {
-      await api.post('/downloads/organize');
-      loadData();
-    } catch {}
+      const preview = await api.post('/downloads/organize', null, { params: { dry_run: true } });
+      const n = preview.data.files_moved || 0;
+      if (!n) {
+        toast.info('Nothing to organize');
+      } else if (window.confirm(`Move ${n} file(s) in Downloads into subfolders by file type?`)) {
+        const res = await api.post('/downloads/organize');
+        toast.success(`Organized ${res.data.files_moved || 0} file(s)`);
+        if (res.data.errors?.length) toast.error(`${res.data.errors.length} file(s) could not be moved: ${res.data.errors[0]}`);
+        loadData();
+      }
+    } catch (err) {
+      toast.error(err.message);
+    }
     setOrganizing(false);
   };
 
   const handleDeleteStale = async () => {
-    if (!window.confirm('Send all stale files (90+ days old) to Recycle Bin?')) return;
-    await api.post('/downloads/delete-stale');
+    try {
+      const preview = await api.post('/downloads/delete-stale', null, { params: { dry_run: true } });
+      const n = preview.data.deleted_count || 0;
+      if (!n) {
+        toast.info('No stale files to remove');
+        return;
+      }
+      if (!window.confirm(
+        `Send ${n} file(s) not opened or changed in 90+ days (${formatBytes(preview.data.bytes_freed)}) to the Recycle Bin?`
+      )) return;
+      const res = await api.post('/downloads/delete-stale');
+      reportDeleteResult(toast, res.data, { noun: 'file' });
+    } catch (err) {
+      toast.error(err.message);
+    }
     loadData();
   };
 

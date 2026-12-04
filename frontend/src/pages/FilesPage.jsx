@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import api from '../api';
-import { formatBytes, formatRelativeDate, CATEGORY_ICONS } from '../utils';
+import { formatBytes, formatRelativeDate, CATEGORY_ICONS, reportDeleteResult } from '../utils';
+import { useToast } from '../components/Toast';
 
 const CATEGORIES = ['All', 'Movies', 'Documents', 'Images', 'Music', 'Downloads', 'Applications', 'Archives', 'Other'];
 
 export default function FilesPage() {
+  const { toast } = useToast();
   const [files, setFiles] = useState([]);
   const [category, setCategory] = useState('All');
   const [loading, setLoading] = useState(false);
@@ -49,10 +51,13 @@ export default function FilesPage() {
     if (!confirmed) return;
     setDeleting(true);
     try {
-      await api.post('/files/delete', { paths: Array.from(selected) });
+      const res = await api.post('/files/delete', { paths: Array.from(selected) });
+      reportDeleteResult(toast, res.data, { noun: 'file' });
       setSelected(new Set());
       loadFiles(category);
-    } catch {}
+    } catch (err) {
+      toast.error(err.message);
+    }
     setDeleting(false);
   };
 

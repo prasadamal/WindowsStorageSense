@@ -62,3 +62,25 @@ export const CATEGORY_ICONS = {
   Archives: '📦',
   Other: '📁',
 };
+
+/**
+ * Show the outcome of a delete call (any endpoint that returns skipped /
+ * errors lists) as a toast. Returns the number of items removed.
+ */
+export function reportDeleteResult(toast, data, { noun = 'item' } = {}) {
+  const removed = typeof data?.deleted === 'number'
+    ? data.deleted
+    : (data?.deleted_count ?? data?.count ?? (Array.isArray(data?.deleted) ? data.deleted.length : 0));
+  const skipped = data?.skipped || [];
+  const errors = (data?.errors || []).filter((e) => !skipped.includes(e));
+  const plural = (n) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+  if (removed > 0) toast.success(`Moved ${plural(removed)} to the Recycle Bin`);
+  if (skipped.length) {
+    toast.warning(`${plural(skipped.length)} left alone: ${skipped[0]}${skipped.length > 1 ? ' …' : ''}`, 8000);
+  }
+  if (errors.length) {
+    toast.error(`${plural(errors.length)} could not be removed: ${errors[0]}${errors.length > 1 ? ' …' : ''}`, 8000);
+  }
+  return removed;
+}

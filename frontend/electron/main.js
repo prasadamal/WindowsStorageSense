@@ -17,6 +17,7 @@ const path    = require('path');
 const { spawn } = require('child_process');
 const http    = require('http');
 const fs      = require('fs');
+const crypto  = require('crypto');
 
 const isDev     = process.env.NODE_ENV === 'development';
 const API_PORT  = 8765;
@@ -26,6 +27,12 @@ let mainWindow   = null;
 let splashWindow = null;
 let tray         = null;
 let pythonProcess = null;
+let backendExitInfo = null;
+
+// Random secret for this launch. The backend rejects any request that does
+// not carry it, so web pages and other local programs cannot drive the API.
+const API_TOKEN = crypto.randomBytes(32).toString('base64url');
+const TOKEN_HEADER = 'X-WSS-Token';
 
 // ---------------------------------------------------------------------------
 // Resolve paths that differ between dev and packaged exe
@@ -118,12 +125,14 @@ function startPythonBackend() {
       stdio: 'pipe',
       windowsHide: true,
       detached: false,
+      env: { ...process.env, WSS_API_TOKEN: API_TOKEN },
     });
 
     pythonProcess.stdout.on('data', (d) => console.log('[backend]', d.toString().trim()));
     pythonProcess.stderr.on('data', (d) => console.error('[backend]', d.toString().trim()));
     pythonProcess.on('exit', (code, signal) => {
       console.log(`[backend] exited — code ${code}, signal ${signal}`);
+      backendExitInfo = { code, signal };
       pythonProcess = null;
     });
     pythonProcess.on('error', (err) => {
@@ -149,26 +158,54 @@ function stopPythonBackend() {
 function waitForBackend(retries = 40, interval = 750) {
   return new Promise((resolve, reject) => {
     let attempt = 0;
+    const retryOrFail = (message) => {
+      if (backendExitInfo) {
+        reject(new Error(
+          `The backend exited during startup (code ${backendExitInfo.code}). ` +
+          `See %LOCALAPPDATA%\\WindowsStorageSense\\backend.log for details.`,
+        ));
+      } else if (attempt < retries) {
+        setTimeout(try_, interval);
+      } else {
+        reject(new Error(message));
+      }
+    };
     const try_ = () => {
       attempt++;
       const pct = Math.min(85, 10 + attempt * 2);
       setSplashProgress(pct, `Starting backend… (${attempt})`);
 
-      http.get(`${API_URL}/health`, (res) => {
-        if (res.statusCode === 200) {
-          resolve();
-        } else if (attempt < retries) {
-          setTimeout(try_, interval);
-        } else {
-          reject(new Error(`Backend returned ${res.statusCode}`));
-        }
-      }).on('error', () => {
-        if (attempt < retries) {
-          setTimeout(try_, interval);
-        } else {
-          reject(new Error('Backend did not start in time'));
-        }
-      });
+      const req = http.get(
+        `${API_URL}/health`,
+        { headers: { [TOKEN_HEADER]: API_TOKEN } },
+        (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => { body += chunk; });
+          res.on('end', () => {
+            if (res.statusCode !== 200) {
+              retryOrFail(`Backend returned ${res.statusCode}`);
+              return;
+            }
+            let info = {};
+            try { info = JSON.parse(body); } catch {}
+            if (info.authenticated === true) {
+              resolve();
+            } else if (attempt >= 4) {
+              // Something answers on our port but it is not the backend we
+              // started (e.g. a copy left running by a crashed session).
+              reject(new Error(
+                `Port ${API_PORT} is in use by another program. ` +
+                'Close other copies of StorageSense (check Task Manager for main.exe) and try again.',
+              ));
+            } else {
+              retryOrFail('Backend did not authenticate');
+            }
+          });
+        },
+      );
+      req.on('error', () => retryOrFail('Backend did not start in time'));
+      req.setTimeout(3000, () => req.destroy());
     };
     try_();
   });
@@ -230,9 +267,14 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    // Open any external links in the system browser
-    if (url.startsWith('http')) shell.openExternal(url);
+    // Open web links in the system browser; nothing else.
+    if (isWebUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  // The UI is a single page: never navigate the app window anywhere else.
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (!isAppUrl(url)) e.preventDefault();
   });
 }
 
@@ -292,10 +334,32 @@ function createTray() {
 // IPC handlers
 // ---------------------------------------------------------------------------
 
+function isWebUrl(url) {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isAppUrl(url) {
+  return isDev ? url.startsWith('http://localhost:3000') : url.startsWith('file://');
+}
+
+function fromAppWindow(event) {
+  return Boolean(mainWindow) && event.sender === mainWindow.webContents
+    && isAppUrl(event.senderFrame?.url || '');
+}
+
 ipcMain.handle('api-url',        ()         => API_URL);
-ipcMain.handle('open-file',      (_, p)     => shell.openPath(p));
-ipcMain.handle('show-item',      (_, p)     => shell.showItemInFolder(p));
-ipcMain.handle('open-external',  (_, url)   => shell.openExternal(url));
+ipcMain.handle('api-token',      (event)    => (fromAppWindow(event) ? API_TOKEN : null));
+ipcMain.handle('open-file',      (_, p)     => shell.openPath(String(p)));
+ipcMain.handle('show-item',      (_, p)     => shell.showItemInFolder(String(p)));
+ipcMain.handle('open-external',  (_, url)   => {
+  if (!isWebUrl(url)) throw new Error('Only http(s) links can be opened');
+  return shell.openExternal(url);
+});
 ipcMain.handle('app-version',    ()         => app.getVersion());
 
 // ── Download report HTML to a temp file and open in browser ────────────────
@@ -306,11 +370,17 @@ ipcMain.handle('open-report', async () => {
 
   return new Promise((resolve, reject) => {
     const file = fs.createWriteStream(dest);
-    http_.get(`${API_URL}/report/export`, (res) => {
+    http_.get(`${API_URL}/report/export`, { headers: { [TOKEN_HEADER]: API_TOKEN } }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        file.close();
+        reject(new Error(`Report export failed (${res.statusCode})`));
+        return;
+      }
       res.pipe(file);
       file.on('finish', () => {
         file.close();
-        shell.openExternal('file://' + dest);
+        shell.openPath(dest);
         resolve(dest);
       });
     }).on('error', reject);

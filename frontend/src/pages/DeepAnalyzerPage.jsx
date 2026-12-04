@@ -93,10 +93,13 @@ function OrphansPanel({ files, onDeleted }) {
     if (!window.confirm(`Send ${selected.size} file(s) to Recycle Bin?`)) return;
     setDeleting(true);
     try {
-      await api.post('/files/delete', { paths: Array.from(selected) });
-      setDone(selected.size);
-      onDeleted(Array.from(selected));
+      const res = await api.post('/files/delete', { paths: Array.from(selected) });
+      setDone(res.data.deleted || 0);
+      onDeleted(res.data.paths || []);
       setSelected(new Set());
+      if (res.data.errors?.length) {
+        window.alert(`${res.data.errors.length} file(s) were not removed:\n\n${res.data.errors.slice(0, 5).join('\n')}`);
+      }
     } finally { setDeleting(false); }
   };
 

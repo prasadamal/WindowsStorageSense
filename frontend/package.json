@@ -1,6 +1,6 @@
 {
   "name": "windows-storage-sense",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Windows Storage & System Intelligence Utility",
   "main": "electron/main.js",
   "author": {

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, Trash2, Clock, Search } from 'lucide-react';
 import api from '../api';
-import { formatBytes, formatRelativeDate } from '../utils';
+import { formatBytes, formatRelativeDate, reportDeleteResult } from '../utils';
+import { useToast } from '../components/Toast';
 
 export default function UninstallerPage() {
+  const { toast } = useToast();
   const [apps, setApps] = useState([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
@@ -17,6 +19,7 @@ export default function UninstallerPage() {
     try {
       const res = await api.get('/apps');
       setApps(res.data.apps || []);
+      if (res.data.error) toast.error(res.data.error);
     } catch {}
     setLoading(false);
   };
@@ -34,26 +37,52 @@ export default function UninstallerPage() {
     return true;
   });
 
+  const loadLeftovers = async (appName, installLocation, publisher) => {
+    const res = await api.get('/apps/leftovers', {
+      params: { app_name: appName, install_location: installLocation || '', publisher: publisher || '' },
+    });
+    setLeftovers({ ...res.data, install_location: installLocation || '', publisher: res.data.publisher || publisher || '' });
+    setSelected(new Set((res.data.leftover_files || []).map((f) => f.path)));
+  };
+
   const handleUninstall = async (app) => {
-    if (!window.confirm(`Uninstall "${app.name}"?`)) return;
+    if (!window.confirm(`Uninstall "${app.name}"?\n\nThe app's own uninstaller will open.`)) return;
     setUninstalling(app.name);
     try {
-      await api.post('/apps/uninstall', {
-        app_name: app.name,
-        uninstall_cmd: app.uninstall_cmd,
-      });
-      // Scan for leftovers
-      const res = await api.get(`/apps/leftovers?app_name=${encodeURIComponent(app.name)}&install_location=${encodeURIComponent(app.install_location || '')}`);
-      setLeftovers(res.data);
-    } catch {}
+      const res = await api.post('/apps/uninstall', { app_name: app.name });
+      if (res.data.error) toast.error(res.data.error);
+      await loadLeftovers(app.name, app.install_location, app.publisher);
+    } catch (err) {
+      toast.error(err.message);
+    }
     setUninstalling(null);
     loadApps();
   };
 
-  const handleDeleteLeftovers = async (paths) => {
-    if (!window.confirm(`Delete ${paths.length} leftover item(s) from Recycle Bin?`)) return;
-    await api.post('/apps/leftovers/delete', { paths });
-    setLeftovers(null);
+  const toggleLeftover = (path) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path); else next.add(path);
+      return next;
+    });
+  };
+
+  const handleDeleteLeftovers = async () => {
+    const paths = Array.from(selected);
+    if (!paths.length) return;
+    if (!window.confirm(`Send ${paths.length} leftover item(s) to the Recycle Bin?`)) return;
+    try {
+      const res = await api.post('/apps/leftovers/delete', {
+        app_name: leftovers.app_name,
+        install_location: leftovers.install_location,
+        publisher: leftovers.publisher,
+        paths,
+      });
+      reportDeleteResult(toast, res.data);
+      if (!res.data.errors?.length) setLeftovers(null);
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
   return (
@@ -63,27 +92,55 @@ export default function UninstallerPage() {
         <p className="text-slate-400 text-sm">Uninstall apps and clean up leftover files</p>
       </div>
 
-      {/* Leftover cleanup modal */}
+      {/* Leftover review panel */}
       {leftovers && (
         <div className="card border-yellow-500/30 bg-yellow-500/10">
-          <h2 className="font-semibold text-white mb-2">Leftovers Found — "{leftovers.app_name}"</h2>
+          <h2 className="font-semibold text-white mb-2">Leftovers: "{leftovers.app_name}"</h2>
+          {leftovers.still_installed && (
+            <p className="text-sm text-yellow-300 mb-3">
+              This app is still installed. If its uninstaller is still open, finish it first, then rescan.
+            </p>
+          )}
           <p className="text-sm text-slate-400 mb-3">
-            {leftovers.leftover_files?.length} file/folder(s) · {formatBytes(leftovers.total_leftover_bytes)}
+            {leftovers.leftover_files?.length || 0} folder(s)/file(s) · {formatBytes(leftovers.total_leftover_bytes)}.
+            Review the list and untick anything you want to keep.
           </p>
-          <div className="space-y-1 max-h-40 overflow-y-auto mb-3">
+          <div className="space-y-1 max-h-48 overflow-y-auto mb-3">
             {leftovers.leftover_files?.map((f) => (
-              <div key={f.path} className="text-xs text-slate-300 truncate px-2">{f.path}</div>
+              <label key={f.path} className="flex items-center gap-2 text-xs text-slate-300 px-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="w-3.5 h-3.5 accent-brand-600"
+                  checked={selected.has(f.path)}
+                  disabled={leftovers.still_installed}
+                  onChange={() => toggleLeftover(f.path)}
+                />
+                <span className="truncate flex-1">{f.path}</span>
+                <span className="text-slate-500 flex-shrink-0">{formatBytes(f.size_bytes)}</span>
+              </label>
             ))}
             {leftovers.leftover_registry_keys?.map((r) => (
-              <div key={r.path} className="text-xs text-slate-400 truncate px-2">📋 {r.path}</div>
+              <div key={`${r.hive}-${r.path}`} className="text-xs text-slate-500 truncate px-2">
+                Registry (not removed): {`${r.hive}\\${r.path}`}
+              </div>
             ))}
+            {!leftovers.leftover_files?.length && (
+              <p className="text-xs text-slate-400 px-2">No leftover files found.</p>
+            )}
           </div>
           <div className="flex gap-3">
             <button
-              onClick={() => handleDeleteLeftovers(leftovers.leftover_files?.map((f) => f.path) || [])}
-              className="btn-danger text-sm"
+              onClick={handleDeleteLeftovers}
+              disabled={leftovers.still_installed || selected.size === 0}
+              className="btn-danger text-sm disabled:opacity-50"
             >
-              Delete Files to Recycle Bin
+              Move {selected.size} to Recycle Bin
+            </button>
+            <button
+              onClick={() => loadLeftovers(leftovers.app_name, leftovers.install_location, leftovers.publisher)}
+              className="btn-secondary text-sm"
+            >
+              Rescan
             </button>
             <button onClick={() => setLeftovers(null)} className="btn-secondary text-sm">Dismiss</button>
           </div>

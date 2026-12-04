@@ -9,10 +9,33 @@ const api = axios.create({
 });
 
 // ---------------------------------------------------------------------------
-// Request interceptor — attach timestamp for cache-busting when needed
+// Request interceptor: attach the per-launch API token
 // ---------------------------------------------------------------------------
+// The backend rejects requests without the token that the Electron shell
+// generated for this launch (see electron/main.js).
+let tokenPromise = null;
+
+export function getApiToken() {
+  if (!tokenPromise) {
+    tokenPromise = Promise.resolve(window.electron?.getApiToken?.() ?? null)
+      .then((token) => {
+        if (!token) tokenPromise = null; // retry on the next request
+        return token;
+      })
+      .catch(() => {
+        tokenPromise = null;
+        return null;
+      });
+  }
+  return tokenPromise;
+}
+
 api.interceptors.request.use(
-  (config) => config,
+  async (config) => {
+    const token = await getApiToken();
+    if (token) config.headers['X-WSS-Token'] = token;
+    return config;
+  },
   (error) => Promise.reject(error),
 );
 
