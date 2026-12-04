@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Rocket, RefreshCw, ToggleLeft, ToggleRight } from 'lucide-react';
 import api from '../api';
+import { useToast } from '../components/Toast';
 
 const IMPACT_BADGE = {
   High: 'badge-red',
@@ -8,7 +9,10 @@ const IMPACT_BADGE = {
   Low: 'badge-green',
 };
 
+const itemKey = (i) => `${i.location || i.source}|${i.source_path}|${i.name}`;
+
 export default function StartupManager() {
+  const { toast } = useToast();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
 
@@ -17,6 +21,7 @@ export default function StartupManager() {
     try {
       const res = await api.get('/startup');
       setItems(res.data.items || []);
+      if (res.data.error) toast.error(res.data.error);
     } catch {}
     setLoading(false);
   };
@@ -26,21 +31,25 @@ export default function StartupManager() {
   }, []);
 
   const handleToggle = async (item) => {
+    if (item.toggleable === false) return;
     const newEnabled = !item.enabled;
-    setItems((prev) =>
-      prev.map((i) => (i.name === item.name && i.source_path === item.source_path ? { ...i, enabled: newEnabled } : i))
+    const setEnabled = (value) => setItems((prev) =>
+      prev.map((i) => (itemKey(i) === itemKey(item) ? { ...i, enabled: value } : i))
     );
+    setEnabled(newEnabled);
     try {
-      await api.post('/startup/toggle', {
+      const res = await api.post('/startup/toggle', {
         name: item.name,
+        location: item.location,
         source_path: item.source_path || '',
         enabled: newEnabled,
       });
-    } catch {
-      // Revert on error
-      setItems((prev) =>
-        prev.map((i) => (i.name === item.name && i.source_path === item.source_path ? { ...i, enabled: item.enabled } : i))
-      );
+      if (!res.data.success) throw new Error(res.data.error || 'Could not change this item');
+      // Items restored from the old "Run_disabled" key move to a new location.
+      if (item.location?.endsWith('_LEGACY')) loadItems();
+    } catch (err) {
+      setEnabled(item.enabled);
+      toast.error(err.message);
     }
   };
 
@@ -72,7 +81,7 @@ export default function StartupManager() {
               <span>Enabled</span>
             </div>
             {items.map((item) => (
-              <div key={`${item.name}-${item.source_path}`} className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-4 py-3 px-2">
+              <div key={itemKey(item)} className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-4 py-3 px-2">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-white truncate">{item.name}</p>
                   <p className="text-xs text-slate-500 truncate">{item.command}</p>
@@ -85,8 +94,11 @@ export default function StartupManager() {
                 </span>
                 <button
                   onClick={() => handleToggle(item)}
-                  className="flex-shrink-0"
-                  title={item.enabled ? 'Click to disable' : 'Click to enable'}
+                  disabled={item.toggleable === false}
+                  className="flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                  title={item.toggleable === false
+                    ? 'This item cannot be changed here'
+                    : `${item.enabled ? 'Click to disable' : 'Click to enable'}${item.needs_admin ? ' (needs administrator rights)' : ''}`}
                 >
                   {item.enabled
                     ? <ToggleRight className="w-8 h-8 text-brand-400" />

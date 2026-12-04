@@ -128,16 +128,29 @@ function OneClickCleanup({ drives }) {
   const [result, setResult] = useState(null);
 
   const run = async () => {
-    if (!window.confirm('Run automatic cleanup? This will remove junk files and empty folders and send them to the Recycle Bin.')) return;
     setRunning(true);
     try {
-      const res = await api.post('/cleanup/one-click', {
-        delete_empty_folders: true,
-        root_paths: drives.map((d) => d.path).filter(Boolean),
-      });
+      // Preview first: nothing is touched by a dry run.
+      const preview = await api.post('/cleanup/one-click', { dry_run: true });
+      const junk = preview.data.steps?.find((st) => st.step === 'Junk Cleaner');
+      const empty = preview.data.steps?.find((st) => st.step === 'Empty Folders');
+      const junkCount = junk?.deleted || 0;
+      const emptyCount = empty?.deleted || 0;
+      if (!junkCount && !emptyCount) {
+        toast.info('Nothing to clean up right now');
+        return;
+      }
+      const ok = window.confirm(
+        'One-click cleanup will move to the Recycle Bin:\n\n' +
+        `  • ${junkCount} junk item(s), ${formatBytes(junk?.bytes || 0)}\n` +
+        `  • ${emptyCount} empty folder(s) in your Desktop, Documents, Downloads, Music, Pictures and Videos\n\n` +
+        'Continue?'
+      );
+      if (!ok) return;
+      const res = await api.post('/cleanup/one-click', { delete_empty_folders: true });
       setResult(res.data);
       const totalDeleted = (res.data.steps || []).reduce((s, st) => s + (st.deleted || 0), 0);
-      toast.success(`One-click cleanup complete — ${totalDeleted} items removed`);
+      toast.success(`Moved ${totalDeleted} item(s) to the Recycle Bin`);
     } catch (err) {
       toast.error('Cleanup failed: ' + (err.response?.data?.detail || err.message));
     } finally {
@@ -154,7 +167,7 @@ function OneClickCleanup({ drives }) {
           </div>
           <div>
             <p className="text-sm font-semibold text-white">One-Click Cleanup</p>
-            <p className="text-xs text-slate-400">Remove junk files and empty folders automatically</p>
+            <p className="text-xs text-slate-400">Preview, then move junk and empty folders to the Recycle Bin</p>
           </div>
         </div>
         <button

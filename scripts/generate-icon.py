@@ -76,20 +76,20 @@ _draw_logo(max(ico_sizes), BACKGROUND_COLOR, FOREGROUND_COLOR, ACCENT_COLOR).sav
     format="ICO",
     sizes=[(s, s) for s in ico_sizes],
 )
-print(f"✓ Written {ico_path}")
+print(f"[ok] Written {ico_path}")
 
 # -------------------------------------------------------------------------
 # icon.png — 256×256 PNG (used by electron-builder for macOS/Linux)
 # -------------------------------------------------------------------------
 png_path = OUTPUT_DIR / "icon.png"
 _draw_logo(256, BACKGROUND_COLOR, FOREGROUND_COLOR, ACCENT_COLOR).save(png_path, format="PNG")
-print(f"✓ Written {png_path}")
+print(f"[ok] Written {png_path}")
 
 # -------------------------------------------------------------------------
 # tray-icon.png — 32×32 PNG for the system-tray
 # -------------------------------------------------------------------------
 tray_path = OUTPUT_DIR / "tray-icon.png"
 _draw_logo(32, BACKGROUND_COLOR, FOREGROUND_COLOR, ACCENT_COLOR).save(tray_path, format="PNG")
-print(f"✓ Written {tray_path}")
+print(f"[ok] Written {tray_path}")
 
 print("\nAll icons generated successfully.")

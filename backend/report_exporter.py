@@ -12,13 +12,10 @@ The report includes:
 The output is a single-file HTML document that can be opened in any browser.
 """
 
-import json
-import os
 from datetime import datetime
-from pathlib import Path
+from html import escape as _esc
 from typing import Optional
 
-from database import get_connection
 from scanner import list_drives, get_top_files, get_category_summary, get_latest_session_id
 from junk_cleaner import scan_junk
 from duplicate_finder import get_duplicate_groups
@@ -41,11 +38,16 @@ def _pct_bar(pct: float, color: str = "#3b82f6") -> str:
     )
 
 
-async def generate_html_report(session_id: Optional[int] = None) -> str:
+def _e(value) -> str:
+    """HTML-escape any value (file names can contain markup)."""
+    return _esc(str(value if value is not None else ""), quote=True)
+
+
+def generate_html_report(session_id: Optional[int] = None) -> str:
     """Build and return the full HTML report as a string."""
 
     if session_id is None:
-        session_id = await get_latest_session_id()
+        session_id = get_latest_session_id()
 
     drives = list_drives()
     top_files: list[dict] = []
@@ -54,10 +56,10 @@ async def generate_html_report(session_id: Optional[int] = None) -> str:
     junk_cats: list[dict] = []
 
     if session_id is not None:
-        top_files = await get_top_files(session_id, limit=20)
-        categories = await get_category_summary(session_id)
+        top_files = get_top_files(session_id, limit=20)
+        categories = get_category_summary(session_id)
         dupe_groups = get_duplicate_groups(session_id)
-        junk_cats = [c for c in scan_junk(session_id) if c.get("exists") and c.get("size_bytes", 0) > 0]
+        junk_cats = [c for c in scan_junk(session_id) if c.get("can_clean") and c.get("size_bytes", 0) > 0]
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     total_junk = sum(c.get("size_bytes", 0) for c in junk_cats)
@@ -75,8 +77,8 @@ async def generate_html_report(session_id: Optional[int] = None) -> str:
             bar = _pct_bar(pct, color)
             rows += f"""
             <tr>
-              <td><b>{d.get('label') or d.get('path')}</b></td>
-              <td>{d.get('drive_type','?')}</td>
+              <td><b>{_e(d.get('label') or d.get('path'))}</b></td>
+              <td>{_e(d.get('drive_type','?'))}</td>
               <td>{_bytes_str(d.get('total_bytes',0))}</td>
               <td>{_bytes_str(d.get('used_bytes',0))}</td>
               <td>{_bytes_str(d.get('free_bytes',0))}</td>
@@ -89,8 +91,8 @@ async def generate_html_report(session_id: Optional[int] = None) -> str:
         for c in categories[:10]:
             rows += f"""
             <tr>
-              <td>{c['category']}</td>
-              <td>{c.get('file_count','?')}</td>
+              <td>{_e(c['category'])}</td>
+              <td>{_e(c.get('file_count','?'))}</td>
               <td><b>{_bytes_str(c.get('total_bytes',0))}</b></td>
             </tr>"""
         return rows
@@ -101,14 +103,14 @@ async def generate_html_report(session_id: Optional[int] = None) -> str:
             rows += f"""
             <tr>
               <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-                  title="{f.get('path','')}">
-                {f.get('name','')}
+                  title="{_e(f.get('path',''))}">
+                {_e(f.get('name',''))}
               </td>
-              <td>{f.get('category','?')}</td>
+              <td>{_e(f.get('category','?'))}</td>
               <td><b>{_bytes_str(f.get('size_bytes',0))}</b></td>
               <td style="max-width:300px;font-size:11px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-                  title="{f.get('path','')}">
-                {f.get('path','')}
+                  title="{_e(f.get('path',''))}">
+                {_e(f.get('path',''))}
               </td>
             </tr>"""
         return rows
@@ -118,9 +120,9 @@ async def generate_html_report(session_id: Optional[int] = None) -> str:
         for g in dupe_groups[:10]:
             rows += f"""
             <tr>
-              <td>{g.get('file_count','?')} copies</td>
+              <td>{_e(g.get('file_count','?'))} copies</td>
               <td>{_bytes_str(g.get('wasted_bytes',0))}</td>
-              <td style="font-family:monospace;font-size:11px">{(g.get('full_hash','') or g.get('partial_hash',''))[:24]}…</td>
+              <td style="font-family:monospace;font-size:11px">{_e((g.get('full_hash','') or g.get('partial_hash',''))[:24])}…</td>
             </tr>"""
         return rows
 
@@ -129,7 +131,7 @@ async def generate_html_report(session_id: Optional[int] = None) -> str:
         for c in junk_cats:
             rows += f"""
             <tr>
-              <td>{c.get('label','?')}</td>
+              <td>{_e(c.get('label','?'))}</td>
               <td><b>{_bytes_str(c.get('size_bytes',0))}</b></td>
             </tr>"""
         return rows
@@ -141,7 +143,7 @@ async def generate_html_report(session_id: Optional[int] = None) -> str:
         recommendations.append(f"🔁  {_bytes_str(total_dupe_wasted)} wasted on duplicate files — use Duplicates finder to clean up.")
     for d in drives:
         if d.get("percent_used", 0) > 85:
-            label = d.get("label") or d.get("path")
+            label = _e(d.get("label") or d.get("path"))
             recommendations.append(f"⚠️  Drive <b>{label}</b> is {d['percent_used']:.0f}% full — consider moving large files.")
     if not recommendations:
         recommendations.append("✅  No critical issues detected — your storage is in good shape!")

@@ -86,7 +86,8 @@ function EmptyFoldersTab({ scanPaths }) {
     try {
       const res = await api.post('/optimizer/empty-folders/delete', { paths: Array.from(selected) });
       setResult(res.data);
-      setFolders((prev) => prev.filter((f) => !selected.has(f.path)));
+      const removed = new Set(res.data.paths || []);
+      setFolders((prev) => prev.filter((f) => !removed.has(f.path)));
       setSelected(new Set());
     } finally { setDeleting(false); }
   };

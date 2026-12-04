@@ -16,6 +16,7 @@ export default function JunkCleaner() {
       const res = await api.get('/junk/scan');
       const cats = (res.data.categories || []).filter((c) => c.exists && c.size_bytes > 0);
       setCategories(cats);
+      setSelected((prev) => new Set([...prev].filter((id) => cats.some((c) => c.id === id && c.can_clean))));
     } catch {}
     setLoading(false);
   };
@@ -24,12 +25,15 @@ export default function JunkCleaner() {
     loadJunk();
   }, []);
 
+  const cleanable = categories.filter((c) => c.can_clean);
+
   const toggleAll = () => {
-    if (selected.size === categories.length) setSelected(new Set());
-    else setSelected(new Set(categories.map((c) => c.id)));
+    if (selected.size === cleanable.length) setSelected(new Set());
+    else setSelected(new Set(cleanable.map((c) => c.id)));
   };
 
   const toggle = (id) => {
+    if (!cleanable.some((c) => c.id === id)) return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -44,17 +48,18 @@ export default function JunkCleaner() {
 
   const handleClean = async () => {
     if (selected.size === 0) return;
+    const emptiesBin = selected.has('recycle_bin');
     const confirmed = window.confirm(
-      `This will send ${formatBytes(totalSelected)} of junk files to the Recycle Bin. Continue?`
+      `This will clean ${formatBytes(totalSelected)} of junk.\n\n` +
+      'Junk files are moved to the Recycle Bin.' +
+      (emptiesBin ? '\nThe Recycle Bin will be emptied: its current contents are deleted permanently.' : '') +
+      '\n\nContinue?'
     );
     if (!confirmed) return;
     setCleaning(true);
     try {
-      const sessionRes = await api.get('/scan/latest');
-      const sessionId = sessionRes.data.session_id || 0;
       const res = await api.post('/junk/delete', {
         category_ids: Array.from(selected),
-        session_id: sessionId,
       });
       setResult(res.data);
       setSelected(new Set());
@@ -70,7 +75,7 @@ export default function JunkCleaner() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white">Junk Cleaner</h1>
-          <p className="text-slate-400 text-sm">Select categories to clean — nothing is deleted without your confirmation</p>
+          <p className="text-slate-400 text-sm">Select categories to clean. Nothing is removed without your confirmation, and files go to the Recycle Bin.</p>
         </div>
         <button onClick={loadJunk} className="btn-secondary flex items-center gap-2 text-sm">
           <RefreshCw className="w-4 h-4" /> Rescan
@@ -92,9 +97,19 @@ export default function JunkCleaner() {
       {result && (
         <div className="card bg-green-500/10 border-green-500/30">
           <p className="text-green-300 font-medium">
-            Cleaned {formatBytes(result.deleted_bytes || 0)}
-            {result.errors?.length > 0 && ` (${result.errors.length} errors)`}
+            {result.moved_to_recycle_bin_bytes > 0 && `Moved ${formatBytes(result.moved_to_recycle_bin_bytes)} to the Recycle Bin. `}
+            {result.permanently_freed_bytes > 0 && `Emptied the Recycle Bin (${formatBytes(result.permanently_freed_bytes)} freed). `}
+            {!result.moved_to_recycle_bin_bytes && !result.permanently_freed_bytes && 'Nothing was removed. '}
+            {result.error_count > 0 && `${result.error_count} file(s) were in use or locked and were skipped.`}
           </p>
+          {result.moved_to_recycle_bin_bytes > 0 && (
+            <p className="text-xs text-slate-400 mt-1">
+              The space is freed once the Recycle Bin is emptied.
+            </p>
+          )}
+          {result.skipped?.length > 0 && (
+            <p className="text-xs text-yellow-300/80 mt-1">{result.skipped.join(' · ')}</p>
+          )}
         </div>
       )}
 
@@ -106,7 +121,7 @@ export default function JunkCleaner() {
         <div className="card">
           <div className="flex items-center justify-between mb-4">
             <button onClick={toggleAll} className="text-sm text-brand-400 hover:text-brand-300">
-              {selected.size === categories.length ? 'Deselect All' : 'Select All'}
+              {selected.size === cleanable.length && cleanable.length > 0 ? 'Deselect All' : 'Select All'}
             </button>
             {selected.size > 0 && (
               <span className="text-sm text-slate-400">
@@ -119,20 +134,33 @@ export default function JunkCleaner() {
             {categories.map((c) => (
               <div
                 key={c.id}
-                className={`flex items-center gap-3 p-3 rounded-lg border transition-colors cursor-pointer
-                  ${selected.has(c.id) ? 'border-brand-500 bg-brand-600/10' : 'border-slate-700/50 bg-slate-800/30 hover:border-slate-600'}`}
+                className={`flex items-center gap-3 p-3 rounded-lg border transition-colors
+                  ${!c.can_clean ? 'opacity-60 cursor-not-allowed border-slate-700/50 bg-slate-800/20'
+                    : selected.has(c.id) ? 'cursor-pointer border-brand-500 bg-brand-600/10'
+                    : 'cursor-pointer border-slate-700/50 bg-slate-800/30 hover:border-slate-600'}`}
                 onClick={() => toggle(c.id)}
               >
                 <input
                   type="checkbox"
                   className="w-4 h-4 accent-brand-600"
                   checked={selected.has(c.id)}
+                  disabled={!c.can_clean}
                   onChange={() => toggle(c.id)}
                   onClick={(e) => e.stopPropagation()}
                 />
-                <div className="flex-1">
-                  <p className="text-sm font-medium text-white">{c.label}</p>
-                  <p className="text-xs text-slate-400 mt-0.5">{c.paths?.join(', ')}</p>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-white flex items-center gap-2">
+                    {c.label}
+                    {c.requires_admin && <span className="badge badge-yellow">Admin</span>}
+                    {c.permanent && <span className="badge badge-red">Permanent</span>}
+                  </p>
+                  <p className="text-xs text-slate-400 mt-0.5 truncate">{c.paths?.join(', ')}</p>
+                  {(c.note || (c.requires_admin && !c.can_clean)) && (
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {c.requires_admin && !c.can_clean && c.deletable ? 'Run StorageSense as administrator to clean this. ' : ''}
+                      {c.note}
+                    </p>
+                  )}
                 </div>
                 <span className="text-sm font-semibold text-slate-300 flex-shrink-0">
                   {formatBytes(c.size_bytes)}

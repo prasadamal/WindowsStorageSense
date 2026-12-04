@@ -10,7 +10,6 @@ Features:
 """
 
 import os
-import re
 import shutil
 import pathlib
 import platform
@@ -20,9 +19,17 @@ from difflib import SequenceMatcher
 from typing import Optional
 
 import psutil
-import send2trash
 
-from safety import is_blocked_path
+from safety import (
+    check_destination,
+    check_modifiable,
+    is_blocked_path,
+    is_protected_tree,
+    normalize,
+    skip_in_user_scan,
+    user_scan_root_problem,
+)
+from trash import trash_paths
 
 
 # ---------------------------------------------------------------------------
@@ -52,12 +59,42 @@ def _human(n: int) -> str:
     return f"{n:.1f} TB"
 
 
-def _is_truly_empty(p: pathlib.Path) -> bool:
-    """Return True iff the directory contains no files at any depth."""
+# Folders that hold structure programs expect to exist even when empty (a git
+# repository breaks if its empty refs/ folders disappear) are never descended
+# into or offered: see safety.skip_in_user_scan().
+def _collect_empty(path: str, found: list[str]) -> bool:
+    """Return True if *path* holds no files at any depth; record empty dirs."""
     try:
-        return not any(entry.is_file() for entry in p.rglob("*"))
-    except (PermissionError, OSError):
+        entries = list(os.scandir(path))
+    except OSError:
+        return False  # unreadable: treat as not empty
+    empty = True
+    for entry in entries:
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            empty = False
+            continue
+        if not is_dir:
+            empty = False  # a file, or a link
+        elif skip_in_user_scan(entry):
+            empty = False
+        elif not _collect_empty(entry.path, found):
+            empty = False
+    if empty:
+        found.append(path)
+    return empty
+
+
+def _has_no_files(path: str) -> bool:
+    """True if *path* is a folder with no files (or links) at any depth."""
+    if not os.path.isdir(path):
         return False
+    walk_errors: list[OSError] = []
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=walk_errors.append):
+        if files or any(os.path.islink(os.path.join(root, d)) for d in dirs):
+            return False
+    return not walk_errors  # an unreadable sub-folder might hold files
 
 
 # ---------------------------------------------------------------------------
@@ -65,47 +102,45 @@ def _is_truly_empty(p: pathlib.Path) -> bool:
 # ---------------------------------------------------------------------------
 
 def scan_empty_folders(root_paths: list[str]) -> list[dict]:
-    """Walk root_paths and return all directories that contain no files."""
-    results: list[dict] = []
-    seen: set[str] = set()
+    """Return the top-most folders under *root_paths* that contain no files.
 
-    for root_str in root_paths:
-        root = pathlib.Path(root_str)
-        if not root.exists():
+    Nested empty folders are covered by their empty parent, so only the
+    parent is listed. The roots themselves are never listed.
+    """
+    found: list[str] = []
+    for root in root_paths:
+        if not os.path.isdir(root) or user_scan_root_problem(root):
             continue
-        try:
-            for dirpath, dirs, files in os.walk(root, topdown=False):
-                p = pathlib.Path(dirpath)
-                if str(p) in seen:
-                    continue
-                if is_blocked_path(str(p)):
-                    continue
-                if not files and _is_truly_empty(p):
-                    results.append({
-                        "path": str(p),
-                        "name": p.name,
-                        "parent": str(p.parent),
-                    })
-                    seen.add(str(p))
-        except (PermissionError, OSError):
-            pass
+        sub: list[str] = []
+        _collect_empty(root, sub)
+        found += [p for p in sub if normalize(p) != normalize(root)]
 
+    found_norm = {normalize(p) for p in found}
+    results: list[dict] = []
+    for p in found:
+        parent_norm = normalize(os.path.dirname(p))
+        if parent_norm in found_norm:
+            continue  # its parent is listed already
+        if check_modifiable(p) is not None:
+            continue
+        results.append({"path": p, "name": os.path.basename(p), "parent": os.path.dirname(p)})
     return results
 
 
-def delete_empty_folders(paths: list[str]) -> dict:
-    """Send empty folders to the Recycle Bin."""
-    deleted, errors = [], []
-    for path in paths:
-        if is_blocked_path(path):
-            errors.append(f"Blocked: {path}")
-            continue
-        try:
-            send2trash.send2trash(path)
-            deleted.append(path)
-        except Exception as exc:
-            errors.append(f"{path}: {exc}")
-    return {"deleted": len(deleted), "errors": errors}
+def delete_empty_folders(paths: list[str], dry_run: bool = False) -> dict:
+    """Send empty folders to the Recycle Bin, re-checking that they are still empty."""
+    result = trash_paths(
+        paths,
+        dry_run=dry_run,
+        check=lambda p: None if _has_no_files(p) else "folder is no longer empty",
+    )
+    return {
+        "dry_run": dry_run,
+        "deleted": result["count"],
+        "paths": result["paths"],
+        "skipped": result["skipped"],
+        "errors": result["skipped"] + result["errors"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +221,7 @@ def find_similar_folders(root_paths: list[str]) -> list[dict]:
         if len(dirs) > 1:
             groups.append({
                 "reason": "synonym_names",
-                "label": f"Similar name group",
+                "label": "Similar name group",
                 "folders": [
                     {"path": str(d), "name": d.name, "size_bytes": _dir_size(d)}
                     for d in dirs
@@ -208,53 +243,66 @@ def find_similar_folders(root_paths: list[str]) -> list[dict]:
 
 def merge_folders(source: str, destination: str, dry_run: bool = True) -> dict:
     """
-    Move all files from *source* into *destination*, preserving sub-directory
-    structure, with collision-safe renaming.
+    Move every file from *source* into *destination*, keeping sub-folder
+    structure and renaming on collisions. Afterwards only folders left
+    *empty* are removed; anything that could not be moved stays put.
     """
     src = pathlib.Path(source)
     dst = pathlib.Path(destination)
 
-    if not src.exists():
-        return {"error": f"Source not found: {source}"}
-    if is_blocked_path(source) or is_blocked_path(destination):
-        return {"error": "Blocked system path — merge refused"}
+    if not src.is_dir():
+        return {"error": f"Source folder not found: {source}"}
+    reason = check_modifiable(source) or check_destination(destination)
+    if reason:
+        return {"error": f"Merge refused: {reason}"}
+    s_norm, d_norm = normalize(source), normalize(destination)
+    if s_norm == d_norm or d_norm.startswith(s_norm + "\\") or s_norm.startswith(d_norm + "\\"):
+        return {"error": "Merge refused: one folder is inside the other"}
 
-    moved: list[dict] = []
+    ops: list[dict] = []
     errors: list[str] = []
+    planned: set[str] = set()
 
-    for item in src.rglob("*"):
-        if not item.is_file():
-            continue
-        rel = item.relative_to(src)
-        target = dst / rel
-        # Collision-safe naming
-        if target.exists():
+    for root, _dirs, files in os.walk(src, followlinks=False):
+        for name in files:
+            item = pathlib.Path(root) / name
+            if item.is_symlink():
+                continue
+            target = dst / item.relative_to(src)
             stem, suffix = target.stem, target.suffix
             n = 1
-            while target.exists():
+            while target.exists() or str(target) in planned:
                 target = target.parent / f"{stem} ({n}){suffix}"
                 n += 1
-        op = {"from": str(item), "to": str(target)}
-        if dry_run:
-            moved.append(op)
-        else:
+            planned.add(str(target))
+            op = {"from": str(item), "to": str(target)}
+            if dry_run:
+                ops.append(op)
+                continue
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(item), str(target))
-                moved.append(op)
+                ops.append(op)
             except Exception as exc:
                 errors.append(f"{item}: {exc}")
 
-    if not dry_run and not errors:
-        try:
-            shutil.rmtree(str(src))
-        except Exception as exc:
-            errors.append(f"Could not remove source dir: {exc}")
+    left_behind = 0
+    if not dry_run:
+        # Remove folders that are now empty, deepest first. Never rmtree.
+        for root, dirs, files in os.walk(src, topdown=False, followlinks=False):
+            if files or any(os.path.islink(os.path.join(root, d)) for d in dirs):
+                left_behind += len(files)
+                continue
+            try:
+                os.rmdir(root)
+            except OSError:
+                pass
 
     return {
-        "moved": len(moved),
-        "operations": moved if dry_run else [],
+        "moved": len(ops),
+        "operations": ops if dry_run else [],
         "errors": errors,
+        "left_behind": left_behind,
         "dry_run": dry_run,
     }
 
@@ -403,7 +451,7 @@ def get_drive_placement_advice() -> dict:
                         continue
                     if entry.suffix.lower() not in _LARGE_MEDIA_EXTS:
                         continue
-                    if is_blocked_path(str(entry)):
+                    if is_protected_tree(str(entry), resolve=False):
                         continue
                     try:
                         sz = entry.stat().st_size
@@ -501,7 +549,7 @@ def find_scattered_files(root_paths: list[str], limit: int = 200) -> list[dict]:
                     continue
                 if entry.suffix.lower() not in _SCATTER_MEDIA_EXTS:
                     continue
-                if is_blocked_path(str(entry)):
+                if is_protected_tree(str(entry), resolve=False):
                     continue
                 # Skip if already inside a library dir
                 entry_lower = str(entry).lower()

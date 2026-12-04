@@ -1,6 +1,6 @@
 {
   "name": "windows-storage-sense",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Windows Storage & System Intelligence Utility",
   "main": "electron/main.js",
   "author": {
@@ -42,7 +42,7 @@
   "build": {
     "appId": "com.windowsstoragesense.app",
     "productName": "WindowsStorageSense",
-    "copyright": "Copyright \u00a9 2025 WindowsStorageSense",
+    "copyright": "Copyright © 2025 WindowsStorageSense",
     "directories": {
       "output": "dist-electron",
       "buildResources": "public"
@@ -56,6 +56,13 @@
       {
         "from": "../backend/dist/main",
         "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../backend/tools",
+        "to": "tools",
         "filter": [
           "**/*"
         ]

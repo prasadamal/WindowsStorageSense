@@ -8,12 +8,15 @@ Run from the `backend/` directory:
 Output: backend/dist/main/main.exe  (one-directory bundle)
 """
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
 block_cipher = None
 
 a = Analysis(
     ['main.py'],
     pathex=['.'],
-    binaries=[],
+    # Native libraries shipped inside these wheels (libheif, LibRaw).
+    binaries=collect_dynamic_libs('pillow_heif') + collect_dynamic_libs('rawpy'),
     datas=[],
     hiddenimports=[
         # uvicorn internals not auto-detected
@@ -38,6 +41,7 @@ a = Analysis(
         'starlette',
         'starlette.middleware',
         'starlette.middleware.cors',
+        'starlette.middleware.trustedhost',
         'starlette.responses',
         # anyio async backend
         'anyio',
@@ -48,16 +52,10 @@ a = Analysis(
         # psutil
         'psutil',
         'psutil._pswindows',
-        # Imaging
-        'PIL',
-        'PIL.Image',
-        'PIL.ImageDraw',
-        'PIL.ImageFont',
-        'imagehash',
         # Misc
         'send2trash',
-        'aiofiles',
-        'aiofiles.os',
+        # Viewers
+        'PIL', 'pillow_heif', 'rawpy', 'numpy', 'charset_normalizer',
         # APScheduler
         'apscheduler',
         'apscheduler.schedulers',
@@ -71,9 +69,6 @@ a = Analysis(
         'email.mime',
         'email.mime.multipart',
         'email.mime.text',
-        # multipart
-        'multipart',
-        'python_multipart',
         # httpx
         'httpx',
         # h11 (HTTP/1.1)
@@ -86,7 +81,6 @@ a = Analysis(
         # Exclude things we definitely don't need to reduce exe size
         'tkinter',
         'matplotlib',
-        'numpy',
         'pandas',
         'scipy',
         'notebook',

@@ -4,13 +4,12 @@ Integrates with Windows Task Scheduler for persistent scheduling.
 Sends Windows tray notifications when significant junk is found.
 """
 
-import json
+import os
 import subprocess
-from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from database import get_connection, get_setting, set_setting
+from database import get_setting
 
 
 try:
@@ -27,38 +26,43 @@ DEFAULT_THRESHOLD_GB = 5.0
 
 
 def _run_background_scan():
-    """Called by APScheduler — scans drives and notifies if junk threshold exceeded."""
-    from scanner import list_drives, start_scan, get_latest_session_id
+    """Scan all drives and notify if the junk threshold is exceeded."""
+    import time
+    from scanner import list_drives, start_scan, get_scan_status
     from junk_cleaner import scan_junk
-    import asyncio
 
     drives = [d["path"] for d in list_drives()]
-    loop = asyncio.new_event_loop()
-    session_id = loop.run_until_complete(start_scan(drives))
-    loop.close()
+    session_id = start_scan(drives)
 
-    # Wait for scan (simple poll)
-    import time
-    for _ in range(600):
-        conn = get_connection()
-        row = conn.execute(
-            "SELECT status FROM scan_sessions WHERE id=?", (session_id,)
-        ).fetchone()
-        conn.close()
-        if row and row["status"] == "complete":
+    # Wait for the scan (up to 2 hours).
+    deadline = time.monotonic() + 2 * 3600
+    while time.monotonic() < deadline:
+        status = get_scan_status(session_id).get("status")
+        if status != "running":
             break
-        time.sleep(2)
+        time.sleep(5)
+    else:
+        return
+    if status != "complete":
+        return
 
     junk = scan_junk(session_id)
-    total_junk_bytes = sum(c.get("size_bytes", 0) for c in junk)
-    threshold_bytes = float(get_setting("junk_threshold_gb", str(DEFAULT_THRESHOLD_GB))) * 1_073_741_824
+    total_junk_bytes = sum(c.get("size_bytes", 0) for c in junk if c.get("can_clean"))
+    try:
+        threshold_gb = float(get_setting("junk_threshold_gb", str(DEFAULT_THRESHOLD_GB)))
+    except ValueError:
+        threshold_gb = DEFAULT_THRESHOLD_GB
 
-    if total_junk_bytes >= threshold_bytes:
+    if total_junk_bytes >= threshold_gb * 1_073_741_824:
         gb = total_junk_bytes / 1_073_741_824
         _send_notification(
             "WindowsStorageSense",
-            f"You've accumulated {gb:.1f} GB of cleanable files since your last cleanup — review now.",
+            f"You have {gb:.1f} GB of cleanable files. Open the app to review them.",
         )
+
+
+def _ps_quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
 
 
 def _send_notification(title: str, message: str):
@@ -68,8 +72,8 @@ Add-Type -AssemblyName System.Windows.Forms
 $notify = New-Object System.Windows.Forms.NotifyIcon
 $notify.Icon = [System.Drawing.SystemIcons]::Information
 $notify.BalloonTipIcon = 'Info'
-$notify.BalloonTipTitle = '{title}'
-$notify.BalloonTipText = '{message}'
+$notify.BalloonTipTitle = {_ps_quote(title)}
+$notify.BalloonTipText = {_ps_quote(message)}
 $notify.Visible = $true
 $notify.ShowBalloonTip(5000)
 Start-Sleep -Seconds 6
@@ -77,8 +81,8 @@ $notify.Dispose()
 """
     try:
         subprocess.Popen(
-            ["powershell", "-WindowStyle", "Hidden", "-Command", script],
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except Exception:
         pass
@@ -110,46 +114,68 @@ def stop_scheduler():
     return {"status": "not_running"}
 
 
+def background_scan_command() -> tuple[str, str]:
+    """(program, arguments) that run one background scan, frozen or not."""
+    import sys
+    if getattr(sys, "frozen", False):
+        # PyInstaller build: main.exe is the backend itself.
+        return sys.executable, "--background-scan"
+    script = Path(__file__).parent / "main.py"
+    return sys.executable, f'"{script}" --background-scan'
+
+
+def build_task_xml(interval_days: int) -> str:
+    from xml.sax.saxutils import escape
+    program, arguments = background_scan_command()
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2024-01-01T02:00:00</StartBoundary>
+      <ScheduleByDay>
+        <DaysInterval>{interval_days}</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Settings>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <ExecutionTimeLimit>PT4H</ExecutionTimeLimit>
+  </Settings>
+  <Actions>
+    <Exec>
+      <Command>{escape(program)}</Command>
+      <Arguments>{escape(arguments)}</Arguments>
+    </Exec>
+  </Actions>
+</Task>"""
+
+
 def register_windows_task(interval_days: int = 7):
     """
     Register a Windows Task Scheduler task for persistent background scanning.
     Runs as the current user without elevation.
     """
-    import sys
+    import tempfile
+    if not 1 <= interval_days <= 365:
+        return {"success": False, "error": "interval_days must be between 1 and 365"}
     task_name = "WindowsStorageSense_WeeklyScan"
-    python_exe = sys.executable
-    script = str(Path(__file__).parent / "main.py")
-
-    xml = f"""<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers>
-    <CalendarTrigger>
-      <Repetition>
-        <Interval>P{interval_days}D</Interval>
-      </Repetition>
-      <StartBoundary>2024-01-01T02:00:00</StartBoundary>
-      <ScheduleByDay>
-        <DaysInterval>7</DaysInterval>
-      </ScheduleByDay>
-    </CalendarTrigger>
-  </Triggers>
-  <Actions>
-    <Exec>
-      <Command>{python_exe}</Command>
-      <Arguments>"{script}" --background-scan</Arguments>
-    </Exec>
-  </Actions>
-</Task>"""
-
-    xml_path = Path.home() / "AppData" / "Local" / "Temp" / "wss_task.xml"
-    xml_path.write_text(xml, encoding="utf-16")
+    fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="wss_task_")
+    os.close(fd)
+    xml_path = Path(tmp)
+    xml_path.write_text(build_task_xml(interval_days), encoding="utf-16")
 
     try:
         result = subprocess.run(
             ["schtasks", "/Create", "/TN", task_name, "/XML", str(xml_path), "/F"],
             capture_output=True, text=True, timeout=30,
         )
-        return {"success": result.returncode == 0, "output": result.stdout}
+        return {
+            "success": result.returncode == 0,
+            "output": result.stdout,
+            "error": result.stderr.strip() or None,
+        }
     except Exception as e:
         return {"success": False, "error": str(e)}
     finally:

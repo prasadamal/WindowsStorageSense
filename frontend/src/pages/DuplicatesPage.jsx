@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Copy, RefreshCw, Trash2, ChevronDown, ChevronRight } from 'lucide-react';
 import api from '../api';
-import { formatBytes } from '../utils';
+import { formatBytes, reportDeleteResult } from '../utils';
+import { useToast } from '../components/Toast';
 
 function DupeGroup({ group, onDelete }) {
   const [expanded, setExpanded] = useState(false);
@@ -9,10 +10,13 @@ function DupeGroup({ group, onDelete }) {
     group.files.filter((f) => !f.is_original).map((f) => f.path)
   );
 
+  // At least one copy must always stay unticked.
   const toggle = (path) => {
-    setSelected((prev) =>
-      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]
-    );
+    setSelected((prev) => {
+      if (prev.includes(path)) return prev.filter((p) => p !== path);
+      if (prev.length + 1 >= group.files.length) return prev;
+      return [...prev, path];
+    });
   };
 
   return (
@@ -70,50 +74,76 @@ function DupeGroup({ group, onDelete }) {
 }
 
 export default function DuplicatesPage() {
+  const { toast } = useToast();
   const [groups, setGroups] = useState([]);
   const [loading, setLoading] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [totalWasted, setTotalWasted] = useState(0);
+  const pollRef = useRef(null);
+
+  const applyGroups = (data) => {
+    const g = data.groups || [];
+    setGroups(g);
+    setTotalWasted(g.reduce((acc, grp) => acc + (grp.wasted_bytes || 0), 0));
+  };
 
   const loadGroups = async () => {
     setLoading(true);
     try {
       const res = await api.get('/duplicates');
-      const g = res.data.groups || [];
-      setGroups(g);
-      setTotalWasted(g.reduce((acc, g) => acc + (g.wasted_bytes || 0), 0));
+      applyGroups(res.data);
+      if (res.data.scanning) startPolling();
     } catch {}
     setLoading(false);
   };
 
-  const handleScan = async () => {
+  const stopPolling = () => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    pollRef.current = null;
+  };
+
+  const startPolling = () => {
+    if (pollRef.current) return;
     setScanning(true);
+    pollRef.current = setInterval(async () => {
+      try {
+        const res = await api.get('/duplicates');
+        if (!res.data.scanning) {
+          stopPolling();
+          setScanning(false);
+          applyGroups(res.data);
+          if (res.data.scan_status?.startsWith('error')) toast.error(`Duplicate scan failed: ${res.data.scan_status}`);
+        }
+      } catch {}
+    }, 3000);
+  };
+
+  const handleScan = async () => {
     try {
       await api.post('/duplicates/scan');
-      // Poll until results appear
-      const poll = setInterval(async () => {
-        const res = await api.get('/duplicates');
-        if ((res.data.groups || []).length > 0) {
-          clearInterval(poll);
-          setScanning(false);
-          loadGroups();
-        }
-      }, 3000);
-      // Safety timeout
-      setTimeout(() => { clearInterval(poll); setScanning(false); loadGroups(); }, 120000);
-    } catch {
-      setScanning(false);
+      startPolling();
+    } catch (err) {
+      toast.error(err.message);
     }
   };
 
   useEffect(() => {
     loadGroups();
+    return stopPolling;
   }, []);
 
   const handleDelete = async (paths, group) => {
-    const confirmed = window.confirm(`Send ${paths.length} duplicate file(s) to Recycle Bin?`);
+    const confirmed = window.confirm(
+      `Send ${paths.length} duplicate file(s) to the Recycle Bin?\n\n` +
+      'Each file is re-checked first, and at least one copy is always kept.'
+    );
     if (!confirmed) return;
-    await api.post('/files/delete', { paths });
+    try {
+      const res = await api.post('/duplicates/delete', { group_id: group.group_id, paths });
+      reportDeleteResult(toast, res.data, { noun: 'file' });
+    } catch (err) {
+      toast.error(err.message);
+    }
     loadGroups();
   };
 
@@ -122,7 +152,7 @@ export default function DuplicatesPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white">Duplicate Finder</h1>
-          <p className="text-slate-400 text-sm">Exact duplicates detected using MD5 hash comparison (never filename matching)</p>
+          <p className="text-slate-400 text-sm">Exact duplicates found by comparing file contents (never file names). One copy is always kept.</p>
         </div>
         <button
           onClick={handleScan}

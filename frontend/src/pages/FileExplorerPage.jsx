@@ -168,7 +168,10 @@ export default function FileExplorerPage() {
   const handleDelete = async (paths) => {
     if (!paths.length) return;
     if (!window.confirm(`Send ${paths.length} item(s) to the Recycle Bin?`)) return;
-    await api.post('/explorer/delete', { paths });
+    const res = await api.post('/explorer/delete', { paths });
+    if (res.data.errors?.length) {
+      window.alert(`${res.data.errors.length} item(s) were not removed:\n\n${res.data.errors.slice(0, 5).join('\n')}`);
+    }
     setSelected(new Set());
     navigate(currentPath);
   };

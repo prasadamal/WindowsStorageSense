@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('electron', {
   /** Base URL of the local FastAPI backend */
   getApiUrl: ()           => ipcRenderer.invoke('api-url'),
 
+  /** Per-launch secret the backend requires on every request */
+  getApiToken: ()         => ipcRenderer.invoke('api-token'),
+
   /** Open a file path with the OS default application */
   openFile: (filePath)    => ipcRenderer.invoke('open-file', filePath),
 

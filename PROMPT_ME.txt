@@ -18,6 +18,22 @@ WHERE IT STANDS (16 Nov analysis)
   Windows feature.
 - smartnotes/ is an unrelated notes app (an early ancestor of Forward) — remove it.
 
+PROGRESS (4 Dec 2026, branch claude/clever-archimedes-rhafm3, not merged)
+Done:
+- CI fix (icon script now prints ASCII); CI runs the backend tests on windows-latest before building.
+- Dry-run + tests for every delete/move path: one shared delete helper (backend/trash.py) with
+  safety checks, Recycle Bin only, and refusal of items Windows would delete permanently.
+  128 pytest tests run on a fake Windows layout (no real files touched).
+- Local API locked down: per-launch token from Electron, Host check, no client-supplied shell
+  commands (the uninstaller used to run whatever command the UI sent), XSS in report/transfer pages.
+- Fixed real data-loss bugs: duplicate deletion could remove every copy; leftover scan matched
+  other apps' folders; empty-folder clean could wipe git refs/ and app folders; media organizer
+  could move app/game assets and TypeScript (.ts) files; merge could rmtree a non-empty folder.
+- Startup Manager now uses Task Manager's StartupApproved flags; scheduler task XML fixed.
+- smartnotes/ removed; dependencies updated (Python 3.11+ now required); README made accurate.
+Still open (needs a decision): new name; cut to 5 features; tag a release; winget; Electron 30 is
+end-of-life (upgrade); code-signing.
+
 THE ONLY ANGLE THAT CAN WORK
 An open-source, no-telemetry, all-in-one cleaner with a modern UI (free trusted competitors:
 WizTree, WinDirStat, BleachBit, Windows' own Storage Sense; nobody will pay for a newcomer).

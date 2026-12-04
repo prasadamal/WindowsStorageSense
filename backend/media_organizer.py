@@ -8,7 +8,14 @@ Supports preview (dry-run) and live organization with collision handling.
 import os
 import shutil
 import pathlib
-from datetime import datetime
+
+from safety import (
+    check_destination,
+    check_modifiable,
+    normalize,
+    skip_in_user_scan,
+    user_scan_root_problem,
+)
 
 # ---------------------------------------------------------------------------
 # Extension → category mapping
@@ -21,14 +28,16 @@ MEDIA_EXTENSIONS: dict[str, set[str]] = {
     },
     "Videos": {
         ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm",
-        ".m4v", ".ts", ".mpg", ".mpeg", ".vob", ".3gp", ".rmvb",
+        ".m4v", ".m2ts", ".mts", ".mpg", ".mpeg", ".vob", ".3gp", ".rmvb",
     },
     "Pictures": {
         ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff",
         ".tif", ".heic", ".heif", ".raw", ".cr2", ".nef", ".arw",
-        ".dng", ".svg", ".ico",
+        ".dng",
     },
 }
+# Deliberately not listed: ".ts" (far more often TypeScript source than video),
+# ".svg" and ".ico" (almost always app or website assets, not photos).
 
 # Build a fast lookup table: extension → category
 _EXT_TO_CATEGORY: dict[str, str] = {}
@@ -73,28 +82,53 @@ def _scan_for_media(
     scan_paths: list[str],
     categories: list[str] | None = None,
 ) -> dict[str, list[pathlib.Path]]:
-    """Walk scan_paths and return categorised media file lists."""
-    cats = set(categories or list(MEDIA_EXTENSIONS.keys()))
+    """Walk scan_paths and return categorised media file lists.
+
+    Never descends into system, program or application-data folders, hidden
+    folders or package trees: media there belongs to an app, and moving it
+    would break that app.
+    """
+    cats = set(categories or list(MEDIA_EXTENSIONS.keys())) & set(MEDIA_EXTENSIONS)
     found: dict[str, list[pathlib.Path]] = {c: [] for c in cats}
 
-    # Absolute paths of standard library dirs — skip files already there
-    lib_roots = {str(p).lower() for p in LIBRARY_PATHS.values()}
+    # Files already inside a library folder stay where they are.
+    lib_roots = {normalize(str(p)) for p in LIBRARY_PATHS.values()}
 
+    def in_library(path: str) -> bool:
+        n = normalize(path)
+        return any(n == lr or n.startswith(lr + "\\") for lr in lib_roots)
+
+    seen: set[str] = set()
     for scan_path in scan_paths:
-        p = pathlib.Path(scan_path)
-        if not p.exists():
+        if not os.path.isdir(scan_path) or user_scan_root_problem(scan_path):
             continue
-        for root, dirs, files in os.walk(p, followlinks=False):
-            root_lower = root.lower()
-            # Skip content already inside a library folder
-            if any(root_lower.startswith(lr) for lr in lib_roots):
-                dirs.clear()
+        stack = [scan_path]
+        while stack:
+            current = stack.pop()
+            if in_library(current):
                 continue
-            for filename in files:
-                ext = os.path.splitext(filename)[1].lower()
-                cat = _EXT_TO_CATEGORY.get(ext)
-                if cat and cat in cats:
-                    found[cat].append(pathlib.Path(root) / filename)
+            try:
+                entries = list(os.scandir(current))
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if not skip_in_user_scan(entry):
+                            stack.append(entry.path)
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue  # links and junctions are left alone
+                except OSError:
+                    continue
+                cat = _EXT_TO_CATEGORY.get(os.path.splitext(entry.name)[1].lower())
+                if cat not in cats:
+                    continue
+                key = normalize(entry.path)
+                if key in seen or check_modifiable(entry.path) is not None:
+                    continue
+                seen.add(key)
+                found[cat].append(pathlib.Path(entry.path))
 
     return found
 
@@ -160,6 +194,12 @@ def organize_media(
 
     for cat, files in found.items():
         dest_dir = LIBRARY_PATHS[cat]
+        problem = check_destination(str(dest_dir))
+        if problem:
+            results[cat] = {"moved": 0, "skipped": len(files),
+                            "errors": [f"{dest_dir}: {problem}"],
+                            "destination": str(dest_dir), "operations": []}
+            continue
         if not dry_run:
             dest_dir.mkdir(parents=True, exist_ok=True)
 

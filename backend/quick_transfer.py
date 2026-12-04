@@ -3,23 +3,24 @@ Quick Transfer — zero-config LAN file sharing.
 
 Starts a temporary HTTP server on the local network so that any device
 on the same Wi-Fi / LAN can browse and download the shared files via a
-browser.  The share is protected by a short random token embedded in the
-URL so it is not publicly discoverable.
+browser. Every URL, including the index page, requires a random token, so
+other devices on the network cannot list or fetch the files without the link.
 """
 
+from html import escape as html_escape
 import os
+import secrets
 import socket
 import threading
 import pathlib
-import uuid
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.parse import quote, unquote
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import quote, urlsplit
 
 # ---------------------------------------------------------------------------
 # Global state (one active share at a time)
 # ---------------------------------------------------------------------------
 
-_server: HTTPServer | None = None
+_server: ThreadingHTTPServer | None = None
 _server_thread: threading.Thread | None = None
 _token: str = ""
 _shared_files: list[str] = []
@@ -36,34 +37,31 @@ class _ShareHandler(BaseHTTPRequestHandler):
         pass  # Suppress access logs from the console
 
     def do_GET(self):
-        path = self.path.lstrip("/")
-
-        # Root: index page listing all files
-        if path == "" or path == _token:
+        parts = urlsplit(self.path).path.strip("/").split("/")
+        token = _token
+        if not token or not parts or not secrets.compare_digest(parts[0], token):
+            self.send_error(404)
+            return
+        if len(parts) == 1:
             self._serve_index()
             return
-
-        # File download: /<token>/<filename>
-        parts = path.split("/", 1)
-        if len(parts) == 2 and parts[0] == _token:
-            filename = unquote(parts[1])
-            self._serve_file(filename)
+        if len(parts) == 2 and parts[1].isdigit():
+            self._serve_file(int(parts[1]))
             return
-
         self.send_error(404)
 
     # ------------------------------------------------------------------
 
     def _serve_index(self):
         items = ""
-        for file_path in _shared_files:
+        for idx, file_path in enumerate(_shared_files):
             name = pathlib.Path(file_path).name
             try:
                 size = os.path.getsize(file_path)
             except OSError:
                 size = 0
             items += (
-                f'<li><a href="/{_token}/{quote(name)}">{name}</a>'
+                f'<li><a href="/{_token}/{idx}">{html_escape(name)}</a>'
                 f' <span style="color:#888">({_human(size)})</span></li>\n'
             )
 
@@ -100,27 +98,28 @@ class _ShareHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _serve_file(self, filename: str):
-        # Find matching path in shared list
-        for file_path in _shared_files:
-            if pathlib.Path(file_path).name == filename:
-                try:
-                    size = os.path.getsize(file_path)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header(
-                        "Content-Disposition",
-                        f'attachment; filename="{filename}"',
-                    )
-                    self.send_header("Content-Length", str(size))
-                    self.end_headers()
-                    with open(file_path, "rb") as fh:
-                        while chunk := fh.read(1024 * 1024):  # 1 MB chunks
-                            self.wfile.write(chunk)
-                except Exception:
-                    self.send_error(500)
-                return
-        self.send_error(404)
+    def _serve_file(self, index: int):
+        if index >= len(_shared_files):
+            self.send_error(404)
+            return
+        file_path = _shared_files[index]
+        name = pathlib.Path(file_path).name
+        ascii_name = name.encode("ascii", "replace").decode().replace('"', "_").replace("\\", "_")
+        try:
+            size = os.path.getsize(file_path)
+            with open(file_path, "rb") as fh:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header(
+                    "Content-Disposition",
+                    f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}",
+                )
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                while chunk := fh.read(1024 * 1024):
+                    self.wfile.write(chunk)
+        except OSError:
+            self.send_error(500)
 
 
 # ---------------------------------------------------------------------------
@@ -169,10 +168,11 @@ def start_share(file_paths: list[str], port: int = 0) -> dict:
     if not valid:
         return {"error": "No valid files to share"}
 
-    _token = str(uuid.uuid4())[:8]
+    _token = secrets.token_urlsafe(16)
     _shared_files = valid
 
-    srv = HTTPServer(("0.0.0.0", port), _ShareHandler)
+    srv = ThreadingHTTPServer(("0.0.0.0", port), _ShareHandler)
+    srv.daemon_threads = True
     actual_port = srv.server_address[1]
     _server = srv
 
