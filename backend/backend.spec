@@ -38,6 +38,7 @@ a = Analysis(
         'starlette',
         'starlette.middleware',
         'starlette.middleware.cors',
+        'starlette.middleware.trustedhost',
         'starlette.responses',
         # anyio async backend
         'anyio',
@@ -48,16 +49,8 @@ a = Analysis(
         # psutil
         'psutil',
         'psutil._pswindows',
-        # Imaging
-        'PIL',
-        'PIL.Image',
-        'PIL.ImageDraw',
-        'PIL.ImageFont',
-        'imagehash',
         # Misc
         'send2trash',
-        'aiofiles',
-        'aiofiles.os',
         # APScheduler
         'apscheduler',
         'apscheduler.schedulers',
@@ -71,9 +64,6 @@ a = Analysis(
         'email.mime',
         'email.mime.multipart',
         'email.mime.text',
-        # multipart
-        'multipart',
-        'python_multipart',
         # httpx
         'httpx',
         # h11 (HTTP/1.1)
@@ -85,6 +75,7 @@ a = Analysis(
     excludes=[
         # Exclude things we definitely don't need to reduce exe size
         'tkinter',
+        'PIL',
         'matplotlib',
         'numpy',
         'pandas',

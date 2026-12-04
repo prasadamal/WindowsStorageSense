@@ -10,10 +10,9 @@ import shutil
 import pathlib
 import subprocess
 from datetime import datetime
-from typing import Optional
 
-from safety import is_blocked_path
-import send2trash
+from safety import check_destination, check_modifiable, normalize, validate_file_name
+from trash import trash_paths
 
 
 # ---------------------------------------------------------------------------
@@ -133,42 +132,63 @@ def get_quick_access() -> list:
 
 def create_folder(parent_path: str, name: str) -> dict:
     """Create a new folder inside parent_path."""
-    if is_blocked_path(parent_path):
-        raise PermissionError(f"Blocked path: {parent_path}")
+    reason = validate_file_name(name) or check_destination(parent_path)
+    if reason:
+        raise PermissionError(f"Cannot create folder: {reason}")
     new_dir = pathlib.Path(parent_path) / name
     new_dir.mkdir(parents=False, exist_ok=False)
     return _format_entry(new_dir)
 
 
 def rename_item(path: str, new_name: str) -> dict:
-    """Rename a file or folder (stays in the same directory)."""
-    if is_blocked_path(path):
-        raise PermissionError(f"Blocked path: {path}")
+    """Rename a file or folder (it stays in the same directory)."""
+    reason = validate_file_name(new_name) or check_modifiable(path)
+    if reason:
+        raise PermissionError(f"Cannot rename: {reason}")
     p = pathlib.Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Path not found: {path}")
     new_path = p.parent / new_name
+    if new_path.exists() and normalize(str(new_path)) != normalize(str(p)):
+        raise PermissionError(f"Cannot rename: '{new_name}' already exists")
     p.rename(new_path)
     return _format_entry(new_path)
+
+
+def _unique_target(dest: pathlib.Path, src: pathlib.Path) -> pathlib.Path:
+    target = dest / src.name
+    stem, suffix = (src.name, "") if src.is_dir() else (src.stem, src.suffix)
+    n = 1
+    while target.exists():
+        target = dest / f"{stem} ({n}){suffix}"
+        n += 1
+    return target
+
+
+def _transfer_problem(src_path: str, dest: pathlib.Path) -> str | None:
+    src_norm, dest_norm = normalize(src_path), normalize(str(dest))
+    if dest_norm == src_norm or dest_norm.startswith(src_norm + "\\"):
+        return "cannot put a folder inside itself"
+    return None
 
 
 def move_items(paths: list, destination: str) -> dict:
     """Move files/folders to the destination directory."""
     dest = pathlib.Path(destination)
+    reason = check_destination(destination)
+    if reason or not dest.is_dir():
+        return {"moved": [], "errors": [f"Invalid destination {destination}: {reason or 'not a folder'}"]}
     moved, errors = [], []
     for src_path in paths:
-        if is_blocked_path(src_path):
-            errors.append(f"Blocked: {src_path}")
+        reason = check_modifiable(src_path) or _transfer_problem(src_path, dest)
+        if reason:
+            errors.append(f"{src_path}: {reason}")
             continue
         try:
             src = pathlib.Path(src_path)
-            target = dest / src.name
-            # Handle name collision
-            if target.exists():
-                stem, suffix = src.stem, src.suffix
-                n = 1
-                while target.exists():
-                    target = dest / f"{stem} ({n}){suffix}"
-                    n += 1
-            shutil.move(str(src), str(target))
+            if normalize(str(src.parent)) == normalize(str(dest)):
+                continue  # already there
+            shutil.move(str(src), str(_unique_target(dest, src)))
             moved.append(src_path)
         except Exception as exc:
             errors.append(f"{src_path}: {exc}")
@@ -178,20 +198,20 @@ def move_items(paths: list, destination: str) -> dict:
 def copy_items(paths: list, destination: str) -> dict:
     """Copy files/folders to the destination directory."""
     dest = pathlib.Path(destination)
+    reason = check_destination(destination)
+    if reason or not dest.is_dir():
+        return {"copied": [], "errors": [f"Invalid destination {destination}: {reason or 'not a folder'}"]}
     copied, errors = [], []
     for src_path in paths:
+        reason = _transfer_problem(src_path, dest)
+        if reason:
+            errors.append(f"{src_path}: {reason}")
+            continue
         try:
             src = pathlib.Path(src_path)
-            target = dest / src.name
-            # Handle name collision
-            if target.exists():
-                stem, suffix = src.stem, src.suffix
-                n = 1
-                while target.exists():
-                    target = dest / f"{stem} ({n}){suffix}"
-                    n += 1
+            target = _unique_target(dest, src)
             if src.is_dir():
-                shutil.copytree(str(src), str(target))
+                shutil.copytree(str(src), str(target), symlinks=True)
             else:
                 shutil.copy2(str(src), str(target))
             copied.append(src_path)
@@ -200,19 +220,16 @@ def copy_items(paths: list, destination: str) -> dict:
     return {"copied": copied, "errors": errors}
 
 
-def delete_items(paths: list) -> dict:
+def delete_items(paths: list, dry_run: bool = False) -> dict:
     """Send files/folders to the Recycle Bin."""
-    deleted, errors = [], []
-    for path in paths:
-        if is_blocked_path(path):
-            errors.append(f"Blocked: {path}")
-            continue
-        try:
-            send2trash.send2trash(path)
-            deleted.append(path)
-        except Exception as exc:
-            errors.append(f"{path}: {exc}")
-    return {"deleted": deleted, "errors": errors}
+    result = trash_paths(paths, dry_run=dry_run)
+    return {
+        "dry_run": dry_run,
+        "deleted": result["paths"],
+        "bytes": result["bytes"],
+        "skipped": result["skipped"],
+        "errors": result["skipped"] + result["errors"],
+    }
 
 
 # ---------------------------------------------------------------------------

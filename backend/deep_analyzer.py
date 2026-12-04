@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional
 
-from safety import is_blocked_path
+from safety import is_protected_tree
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +63,7 @@ def get_largest_files(root_paths: list[str], limit: int = 100) -> list[dict]:
             for entry in root.rglob("*"):
                 if not entry.is_file():
                     continue
-                if is_blocked_path(str(entry)):
+                if is_protected_tree(str(entry), resolve=False):
                     continue
                 size, mtime = _safe_stat(entry)
                 if size > 0:
@@ -109,7 +109,7 @@ def get_extension_stats(root_paths: list[str]) -> list[dict]:
             for entry in root.rglob("*"):
                 if not entry.is_file():
                     continue
-                if is_blocked_path(str(entry)):
+                if is_protected_tree(str(entry), resolve=False):
                     continue
                 ext = entry.suffix.lower() or "(no ext)"
                 size, _ = _safe_stat(entry)
@@ -153,7 +153,7 @@ def get_age_distribution(root_paths: list[str]) -> list[dict]:
             for entry in root.rglob("*"):
                 if not entry.is_file():
                     continue
-                if is_blocked_path(str(entry)):
+                if is_protected_tree(str(entry), resolve=False):
                     continue
                 size, mtime = _safe_stat(entry)
                 age_days = (now - mtime) / 86400 if mtime else 999_999
@@ -210,7 +210,7 @@ def find_orphaned_files(root_paths: list[str], limit: int = 200) -> list[dict]:
             for entry in root.rglob("*"):
                 if not entry.is_file():
                     continue
-                if is_blocked_path(str(entry)):
+                if is_protected_tree(str(entry), resolve=False):
                     continue
 
                 ext = entry.suffix.lower()
@@ -282,7 +282,7 @@ def get_folder_tree(root_path: str, depth: int = 3) -> dict:
         dir_total = 0
         try:
             for child in sorted(p.iterdir(), key=lambda x: x.name.lower()):
-                if is_blocked_path(str(child)):
+                if is_protected_tree(str(child), resolve=False):
                     continue
                 child_node = _build(child, rem - 1)
                 cs = child_node.get("size", 0)

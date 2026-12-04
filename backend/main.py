@@ -8,20 +8,22 @@ Run:  uvicorn main:app --host 127.0.0.1 --port 8765
 """
 
 import argparse
-import asyncio
 import logging
 import os
+import secrets
 import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, Any
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Response
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from database import init_db, get_connection, get_setting, set_setting
+from database import init_db, get_connection, set_setting
 from scanner import (
     list_drives,
     start_scan,
@@ -29,8 +31,14 @@ from scanner import (
     get_top_files,
     get_category_summary,
     get_latest_session_id,
+    mark_interrupted_sessions,
 )
-from duplicate_finder import find_duplicates, get_duplicate_groups
+from duplicate_finder import (
+    delete_duplicates,
+    get_duplicate_groups,
+    run_duplicate_scan,
+    scan_status as duplicate_scan_status,
+)
 from stale_files import get_stale_files
 from junk_cleaner import scan_junk, delete_junk_categories
 from startup_manager import list_startup_items, toggle_startup_item
@@ -38,7 +46,8 @@ from game_library import detect_all_games, get_games_from_db, get_total_game_siz
 from drive_optimizer import get_drive_optimization
 from download_manager import list_downloads, organize_downloads, delete_stale_downloads
 from scheduler import start_scheduler, stop_scheduler, register_windows_task
-from safety import is_blocked_path
+from safety import LIBRARY_FOLDERS, user_home
+from trash import trash_paths
 import file_explorer as fe
 import media_organizer as mo
 import quick_transfer as qt
@@ -48,7 +57,38 @@ import internet_transfer as it_
 import system_monitor as sm
 import report_exporter as re_
 
-import send2trash
+APP_VERSION = "3.1.0"
+logger = logging.getLogger("storageSense")
+
+# ---------------------------------------------------------------------------
+# Local API authentication
+# ---------------------------------------------------------------------------
+# The Electron shell generates a random token for every launch and passes it
+# in WSS_API_TOKEN. Every request must carry it in the X-WSS-Token header.
+# Without this, any web page open in a browser could drive this API (it
+# listens on a fixed localhost port) and delete or upload the user's files.
+
+TOKEN_HEADER = "X-WSS-Token"
+API_TOKEN = os.environ.get("WSS_API_TOKEN") or ""
+if not API_TOKEN:
+    API_TOKEN = secrets.token_urlsafe(32)
+    if sys.stderr:  # None in a windowed PyInstaller build
+        print(f"[backend] WSS_API_TOKEN not set; generated one for this run: {API_TOKEN}",
+              file=sys.stderr)
+
+ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+ALLOWED_ORIGINS = [
+    "file://",                 # packaged Electron app (file:// pages)
+    "null",                    # some Chromium versions send this for file://
+    "http://localhost:3000",   # Vite dev server
+    "http://127.0.0.1:3000",
+]
+UNAUTHENTICATED_PATHS = {"/health"}
+
+
+def _token_ok(request: Request) -> bool:
+    supplied = request.headers.get(TOKEN_HEADER, "")
+    return bool(supplied) and secrets.compare_digest(supplied, API_TOKEN)
 
 
 # ---------------------------------------------------------------------------
@@ -86,6 +126,7 @@ _cache = _Cache()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    mark_interrupted_sessions()
     start_scheduler()
     yield
     stop_scheduler()
@@ -93,16 +134,30 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="WindowsStorageSense API",
-    version="1.0.0",
+    version=APP_VERSION,
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
+
+@app.middleware("http")
+async def require_token(request: Request, call_next):
+    if request.method != "OPTIONS" and request.url.path not in UNAUTHENTICATED_PATHS:
+        if not _token_ok(request):
+            return JSONResponse({"detail": "Missing or invalid API token"}, status_code=401)
+    return await call_next(request)
+
+
+# Added last = outermost: host check first, then CORS (which answers preflights).
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:*", "file://"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", TOKEN_HEADER],
 )
 
 
@@ -116,22 +171,29 @@ class ScanRequest(BaseModel):
 
 class DeleteJunkRequest(BaseModel):
     category_ids: list[str]
-    session_id: int
+    session_id: Optional[int] = None
+    dry_run: bool = False
 
 
 class UninstallRequest(BaseModel):
     app_name: str
-    uninstall_cmd: str
+    # Ignored: the command is always read from the registry by the backend.
+    uninstall_cmd: Optional[str] = None
 
 
 class DeleteLeftoversRequest(BaseModel):
+    app_name: str
     paths: list[str]
+    install_location: str = ""
+    publisher: str = ""
+    dry_run: bool = False
 
 
 class ToggleStartupRequest(BaseModel):
     name: str
-    source_path: str
     enabled: bool
+    location: Optional[str] = None
+    source_path: str = ""
 
 
 class SettingRequest(BaseModel):
@@ -141,6 +203,13 @@ class SettingRequest(BaseModel):
 
 class DeleteFilesRequest(BaseModel):
     paths: list[str]
+    dry_run: bool = False
+
+
+class DeleteDuplicatesRequest(BaseModel):
+    group_id: int
+    paths: list[str]
+    dry_run: bool = False
 
 
 # --- File Explorer ---
@@ -167,6 +236,7 @@ class CopyRequest(BaseModel):
 
 class DeleteItemsRequest(BaseModel):
     paths: list[str]
+    dry_run: bool = False
 
 
 class OpenFileRequest(BaseModel):
@@ -203,6 +273,7 @@ class ShareStartRequest(BaseModel):
 
 class DeleteEmptyFoldersRequest(BaseModel):
     paths: list[str]
+    dry_run: bool = False
 
 
 class ScanPathsRequest(BaseModel):
@@ -232,8 +303,10 @@ class InternetUploadRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 @app.get("/health")
-async def health():
-    return {"status": "ok", "version": "1.0.0"}
+def health(request: Request):
+    # Unauthenticated so the shell can poll it during startup. "authenticated"
+    # tells the shell whether the process on this port is the one it launched.
+    return {"status": "ok", "version": APP_VERSION, "authenticated": _token_ok(request)}
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +314,7 @@ async def health():
 # ---------------------------------------------------------------------------
 
 @app.get("/drives")
-async def get_drives():
+def get_drives():
     return {"drives": list_drives()}
 
 
@@ -250,23 +323,27 @@ async def get_drives():
 # ---------------------------------------------------------------------------
 
 @app.post("/scan/start")
-async def api_start_scan(req: ScanRequest, background_tasks: BackgroundTasks):
-    session_id = await start_scan(req.drive_paths)
+def api_start_scan(req: ScanRequest):
+    session_id = start_scan(req.drive_paths)
+    _cache.invalidate_all()
     return {"session_id": session_id, "status": "started"}
 
 
 @app.get("/scan/{session_id}/status")
-async def api_scan_status(session_id: int):
-    return await get_scan_status(session_id)
+def api_scan_status(session_id: int):
+    return get_scan_status(session_id)
 
 
 @app.get("/scan/latest")
-async def api_latest_session():
-    sid = await get_latest_session_id()
+def api_latest_session():
+    sid = get_latest_session_id()
     if sid is None:
         return {"session_id": None}
-    status = await get_scan_status(sid)
-    return status
+    return get_scan_status(sid)
+
+
+def _session_or_latest(session_id: Optional[int]) -> Optional[int]:
+    return session_id if session_id is not None else get_latest_session_id()
 
 
 # ---------------------------------------------------------------------------
@@ -274,28 +351,27 @@ async def api_latest_session():
 # ---------------------------------------------------------------------------
 
 @app.get("/dashboard")
-async def api_dashboard():
+def api_dashboard():
     """Aggregated dashboard data loaded from cached SQLite results."""
     cached = _cache.get("dashboard", ttl=30)
     if cached is not None:
         return cached
 
-    sid = await get_latest_session_id()
+    sid = get_latest_session_id()
     if sid is None:
         return {"has_data": False}
 
     drives = list_drives()
-    top_files = await get_top_files(sid, limit=5)
-    categories = await get_category_summary(sid)
+    top_files = get_top_files(sid, limit=5)
+    categories = get_category_summary(sid)
 
     # System health score (0-100)
     junk_info = scan_junk(sid)
-    total_junk = sum(c.get("size_bytes", 0) for c in junk_info)
+    total_junk = sum(c.get("size_bytes", 0) for c in junk_info if c.get("can_clean"))
     total_drive_space = sum(d.get("total_bytes", 0) for d in drives)
     junk_pct = (total_junk / total_drive_space * 100) if total_drive_space else 0
     health_score = max(0, min(100, int(100 - junk_pct * 2)))
 
-    # Quick wins
     quick_wins = []
     downloads_info = list_downloads()
     if downloads_info["total_bytes"] > 1_073_741_824:
@@ -315,9 +391,6 @@ async def api_dashboard():
             "bytes": total_junk,
         })
 
-    # Real-time system stats for dashboard widget
-    sys_stats = sm.get_full_snapshot()
-
     result = {
         "has_data": True,
         "session_id": sid,
@@ -327,7 +400,7 @@ async def api_dashboard():
         "health_score": health_score,
         "junk_bytes": total_junk,
         "quick_wins": quick_wins,
-        "system": sys_stats,
+        "system": sm.get_full_snapshot(),
     }
     _cache.set("dashboard", result)
     return result
@@ -338,27 +411,24 @@ async def api_dashboard():
 # ---------------------------------------------------------------------------
 
 @app.get("/files/top")
-async def api_top_files(session_id: Optional[int] = None, limit: int = 50):
-    if session_id is None:
-        session_id = await get_latest_session_id()
+def api_top_files(session_id: Optional[int] = None, limit: int = 50):
+    session_id = _session_or_latest(session_id)
     if session_id is None:
         return {"files": []}
-    return {"files": await get_top_files(session_id, limit=limit)}
+    return {"files": get_top_files(session_id, limit=limit)}
 
 
 @app.get("/files/categories")
-async def api_categories(session_id: Optional[int] = None):
-    if session_id is None:
-        session_id = await get_latest_session_id()
+def api_categories(session_id: Optional[int] = None):
+    session_id = _session_or_latest(session_id)
     if session_id is None:
         return {"categories": []}
-    return {"categories": await get_category_summary(session_id)}
+    return {"categories": get_category_summary(session_id)}
 
 
 @app.get("/files/by-category/{category}")
-async def api_files_by_category(category: str, session_id: Optional[int] = None, limit: int = 200):
-    if session_id is None:
-        session_id = await get_latest_session_id()
+def api_files_by_category(category: str, session_id: Optional[int] = None, limit: int = 200):
+    session_id = _session_or_latest(session_id)
     if session_id is None:
         return {"files": []}
     conn = get_connection()
@@ -379,20 +449,18 @@ async def api_files_by_category(category: str, session_id: Optional[int] = None,
 
 
 @app.post("/files/delete")
-async def api_delete_files(req: DeleteFilesRequest):
-    """Send specified files to Recycle Bin — never permanent delete."""
-    errors = []
-    deleted = 0
-    for path in req.paths:
-        if is_blocked_path(path):
-            errors.append(f"Blocked path: {path}")
-            continue
-        try:
-            send2trash.send2trash(path)
-            deleted += 1
-        except Exception as e:
-            errors.append(f"{path}: {e}")
-    return {"deleted": deleted, "errors": errors}
+def api_delete_files(req: DeleteFilesRequest):
+    """Send files to the Recycle Bin. Never a permanent delete."""
+    result = trash_paths(req.paths, dry_run=req.dry_run)
+    _cache.invalidate("dashboard")
+    return {
+        "dry_run": req.dry_run,
+        "deleted": result["count"],
+        "paths": result["paths"],
+        "bytes": result["bytes"],
+        "skipped": result["skipped"],
+        "errors": result["skipped"] + result["errors"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -400,30 +468,35 @@ async def api_delete_files(req: DeleteFilesRequest):
 # ---------------------------------------------------------------------------
 
 @app.post("/duplicates/scan")
-async def api_find_duplicates(
-    background_tasks: BackgroundTasks,
-    session_id: Optional[int] = None,
-    include_images: bool = True,
-):
-    if session_id is None:
-        session_id = await get_latest_session_id()
+def api_find_duplicates(background_tasks: BackgroundTasks, session_id: Optional[int] = None):
+    session_id = _session_or_latest(session_id)
     if session_id is None:
         raise HTTPException(404, "No scan session found. Run a disk scan first.")
-
-    def run_dupe_scan():
-        find_duplicates(session_id, include_images=include_images)
-
-    background_tasks.add_task(run_dupe_scan)
+    background_tasks.add_task(run_duplicate_scan, session_id)
     return {"status": "started", "session_id": session_id}
 
 
 @app.get("/duplicates")
-async def api_get_duplicates(session_id: Optional[int] = None):
+def api_get_duplicates(session_id: Optional[int] = None):
+    session_id = _session_or_latest(session_id)
     if session_id is None:
-        session_id = await get_latest_session_id()
-    if session_id is None:
-        return {"groups": []}
-    return {"groups": get_duplicate_groups(session_id)}
+        return {"groups": [], "scan_status": "idle", "scanning": False}
+    status = duplicate_scan_status(session_id)
+    return {
+        "groups": get_duplicate_groups(session_id),
+        "scan_status": status,
+        "scanning": status == "running",
+    }
+
+
+@app.post("/duplicates/delete")
+def api_delete_duplicates(req: DeleteDuplicatesRequest):
+    """Recycle chosen copies; always keeps at least one verified copy."""
+    result = delete_duplicates(req.group_id, req.paths, dry_run=req.dry_run)
+    if "error" in result:
+        raise HTTPException(404, result["error"])
+    _cache.invalidate("dashboard")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -431,9 +504,8 @@ async def api_get_duplicates(session_id: Optional[int] = None):
 # ---------------------------------------------------------------------------
 
 @app.get("/stale")
-async def api_stale_files(session_id: Optional[int] = None, threshold_days: int = 365):
-    if session_id is None:
-        session_id = await get_latest_session_id()
+def api_stale_files(session_id: Optional[int] = None, threshold_days: int = 365):
+    session_id = _session_or_latest(session_id)
     if session_id is None:
         return {"files": [], "total_bytes": 0}
     return get_stale_files(session_id, threshold_days=threshold_days)
@@ -444,18 +516,14 @@ async def api_stale_files(session_id: Optional[int] = None, threshold_days: int 
 # ---------------------------------------------------------------------------
 
 @app.get("/junk/scan")
-async def api_junk_scan(session_id: Optional[int] = None):
-    if session_id is None:
-        session_id = await get_latest_session_id()
-    if session_id is None:
-        return {"categories": []}
-    categories = scan_junk(session_id)
-    return {"categories": categories}
+def api_junk_scan(session_id: Optional[int] = None):
+    return {"categories": scan_junk(_session_or_latest(session_id))}
 
 
 @app.post("/junk/delete")
-async def api_junk_delete(req: DeleteJunkRequest):
-    result = delete_junk_categories(req.category_ids)
+def api_junk_delete(req: DeleteJunkRequest):
+    result = delete_junk_categories(req.category_ids, dry_run=req.dry_run)
+    _cache.invalidate("dashboard")
     return result
 
 
@@ -464,31 +532,31 @@ async def api_junk_delete(req: DeleteJunkRequest):
 # ---------------------------------------------------------------------------
 
 @app.get("/apps")
-async def api_list_apps():
+def api_list_apps():
     try:
         from uninstaller import list_installed_apps
-        apps = list_installed_apps()
-        return {"apps": apps}
+        return {"apps": list_installed_apps()}
     except Exception as e:
         return {"apps": [], "error": str(e)}
 
 
 @app.post("/apps/uninstall")
-async def api_uninstall(req: UninstallRequest):
+def api_uninstall(req: UninstallRequest):
     from uninstaller import uninstall_app
-    return uninstall_app(req.app_name, req.uninstall_cmd)
+    return uninstall_app(req.app_name)
 
 
 @app.get("/apps/leftovers")
-async def api_leftovers(app_name: str, install_location: str = ""):
+def api_leftovers(app_name: str, install_location: str = "", publisher: str = ""):
     from uninstaller import find_leftovers
-    return find_leftovers(app_name, install_location)
+    return find_leftovers(app_name, install_location, publisher)
 
 
 @app.post("/apps/leftovers/delete")
-async def api_delete_leftovers(req: DeleteLeftoversRequest):
+def api_delete_leftovers(req: DeleteLeftoversRequest):
     from uninstaller import delete_leftovers
-    return delete_leftovers(req.paths)
+    return delete_leftovers(req.app_name, req.paths, req.install_location,
+                            publisher=req.publisher, dry_run=req.dry_run)
 
 
 # ---------------------------------------------------------------------------
@@ -496,17 +564,16 @@ async def api_delete_leftovers(req: DeleteLeftoversRequest):
 # ---------------------------------------------------------------------------
 
 @app.get("/startup")
-async def api_startup_items():
+def api_startup_items():
     try:
-        items = list_startup_items()
-        return {"items": items}
+        return {"items": list_startup_items()}
     except Exception as e:
         return {"items": [], "error": str(e)}
 
 
 @app.post("/startup/toggle")
-async def api_toggle_startup(req: ToggleStartupRequest):
-    return toggle_startup_item(req.name, req.source_path, req.enabled)
+def api_toggle_startup(req: ToggleStartupRequest):
+    return toggle_startup_item(req.name, req.location, req.enabled, source_path=req.source_path)
 
 
 # ---------------------------------------------------------------------------
@@ -514,13 +581,9 @@ async def api_toggle_startup(req: ToggleStartupRequest):
 # ---------------------------------------------------------------------------
 
 @app.get("/games")
-async def api_games(rescan: bool = False):
-    if rescan:
-        games = detect_all_games()
-    else:
-        games = get_games_from_db()
-    total = get_total_game_size()
-    return {"games": games, "total_bytes": total}
+def api_games(rescan: bool = False):
+    games = detect_all_games() if rescan else get_games_from_db()
+    return {"games": games, "total_bytes": get_total_game_size()}
 
 
 # ---------------------------------------------------------------------------
@@ -528,9 +591,8 @@ async def api_games(rescan: bool = False):
 # ---------------------------------------------------------------------------
 
 @app.get("/drives/optimize")
-async def api_drive_optimize(session_id: Optional[int] = None):
-    if session_id is None:
-        session_id = await get_latest_session_id()
+def api_drive_optimize(session_id: Optional[int] = None):
+    session_id = _session_or_latest(session_id)
     if session_id is None:
         return {"recommendations": {"applicable": False}}
     return get_drive_optimization(session_id)
@@ -541,18 +603,22 @@ async def api_drive_optimize(session_id: Optional[int] = None):
 # ---------------------------------------------------------------------------
 
 @app.get("/downloads")
-async def api_downloads(stale_days: int = 90):
+def api_downloads(stale_days: int = 90):
     return list_downloads(stale_days=stale_days)
 
 
 @app.post("/downloads/organize")
-async def api_organize_downloads():
-    return organize_downloads()
+def api_organize_downloads(dry_run: bool = False):
+    return organize_downloads(dry_run=dry_run)
 
 
 @app.post("/downloads/delete-stale")
-async def api_delete_stale_downloads(stale_days: int = 90):
-    return delete_stale_downloads(stale_days=stale_days)
+def api_delete_stale_downloads(stale_days: int = 90, dry_run: bool = False):
+    result = delete_stale_downloads(stale_days=stale_days, dry_run=dry_run)
+    if "error" in result:
+        raise HTTPException(400, result["error"])
+    _cache.invalidate("dashboard")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -560,7 +626,7 @@ async def api_delete_stale_downloads(stale_days: int = 90):
 # ---------------------------------------------------------------------------
 
 @app.get("/settings")
-async def api_get_settings():
+def api_get_settings():
     conn = get_connection()
     try:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
@@ -570,7 +636,7 @@ async def api_get_settings():
 
 
 @app.post("/settings")
-async def api_set_setting(req: SettingRequest):
+def api_set_setting(req: SettingRequest):
     set_setting(req.key, req.value)
     return {"success": True}
 
@@ -580,7 +646,7 @@ async def api_set_setting(req: SettingRequest):
 # ---------------------------------------------------------------------------
 
 @app.post("/scheduler/register-task")
-async def api_register_task(interval_days: int = 7):
+def api_register_task(interval_days: int = 7):
     return register_windows_task(interval_days=interval_days)
 
 
@@ -589,7 +655,7 @@ async def api_register_task(interval_days: int = 7):
 # ---------------------------------------------------------------------------
 
 @app.get("/explorer/list")
-async def api_explorer_list(path: str, show_hidden: bool = False):
+def api_explorer_list(path: str, show_hidden: bool = False):
     try:
         return fe.list_directory(path, show_hidden=show_hidden)
     except FileNotFoundError as e:
@@ -601,20 +667,22 @@ async def api_explorer_list(path: str, show_hidden: bool = False):
 
 
 @app.get("/explorer/quick-access")
-async def api_quick_access():
+def api_quick_access():
     return {"locations": fe.get_quick_access()}
 
 
 @app.post("/explorer/folder")
-async def api_create_folder(req: CreateFolderRequest):
+def api_create_folder(req: CreateFolderRequest):
     try:
         return fe.create_folder(req.parent_path, req.name)
     except (PermissionError, FileExistsError) as e:
         raise HTTPException(403, str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
 
 
 @app.post("/explorer/rename")
-async def api_rename(req: RenameRequest):
+def api_rename(req: RenameRequest):
     try:
         return fe.rename_item(req.path, req.new_name)
     except PermissionError as e:
@@ -624,32 +692,32 @@ async def api_rename(req: RenameRequest):
 
 
 @app.post("/explorer/move")
-async def api_move(req: MoveRequest):
+def api_move(req: MoveRequest):
     return fe.move_items(req.paths, req.destination)
 
 
 @app.post("/explorer/copy")
-async def api_copy(req: CopyRequest):
+def api_copy(req: CopyRequest):
     return fe.copy_items(req.paths, req.destination)
 
 
 @app.post("/explorer/delete")
-async def api_explorer_delete(req: DeleteItemsRequest):
-    return fe.delete_items(req.paths)
+def api_explorer_delete(req: DeleteItemsRequest):
+    return fe.delete_items(req.paths, dry_run=req.dry_run)
 
 
 @app.post("/explorer/open")
-async def api_open_file(req: OpenFileRequest):
+def api_open_file(req: OpenFileRequest):
     return fe.open_file(req.path)
 
 
 @app.post("/explorer/open-in-explorer")
-async def api_open_in_explorer(req: OpenFileRequest):
+def api_open_in_explorer(req: OpenFileRequest):
     return fe.open_in_explorer(req.path)
 
 
 @app.get("/explorer/search")
-async def api_explorer_search(root_path: str, query: str, limit: int = 200):
+def api_explorer_search(root_path: str, query: str, limit: int = 200):
     return {"results": fe.search_files(root_path, query, limit)}
 
 
@@ -658,17 +726,17 @@ async def api_explorer_search(root_path: str, query: str, limit: int = 200):
 # ---------------------------------------------------------------------------
 
 @app.post("/media/preview")
-async def api_media_preview(req: MediaPreviewRequest):
+def api_media_preview(req: MediaPreviewRequest):
     return mo.preview_organization(req.scan_paths, req.categories)
 
 
 @app.post("/media/organize")
-async def api_media_organize(req: MediaOrganizeRequest):
+def api_media_organize(req: MediaOrganizeRequest):
     return mo.organize_media(req.scan_paths, req.categories, dry_run=req.dry_run)
 
 
 @app.get("/media/library-stats")
-async def api_library_stats():
+def api_library_stats():
     return mo.get_library_stats()
 
 
@@ -677,7 +745,7 @@ async def api_library_stats():
 # ---------------------------------------------------------------------------
 
 @app.post("/transfer/start")
-async def api_transfer_start(req: ShareStartRequest):
+def api_transfer_start(req: ShareStartRequest):
     result = qt.start_share(req.file_paths, port=req.port)
     if "error" in result:
         raise HTTPException(400, result["error"])
@@ -685,12 +753,12 @@ async def api_transfer_start(req: ShareStartRequest):
 
 
 @app.post("/transfer/stop")
-async def api_transfer_stop():
+def api_transfer_stop():
     return qt.stop_share()
 
 
 @app.get("/transfer/status")
-async def api_transfer_status():
+def api_transfer_status():
     return qt.get_share_status()
 
 
@@ -699,42 +767,42 @@ async def api_transfer_status():
 # ---------------------------------------------------------------------------
 
 @app.post("/optimizer/empty-folders/scan")
-async def api_scan_empty(req: ScanPathsRequest):
+def api_scan_empty(req: ScanPathsRequest):
     return {"folders": so.scan_empty_folders(req.root_paths)}
 
 
 @app.post("/optimizer/empty-folders/delete")
-async def api_delete_empty(req: DeleteEmptyFoldersRequest):
-    return so.delete_empty_folders(req.paths)
+def api_delete_empty(req: DeleteEmptyFoldersRequest):
+    return so.delete_empty_folders(req.paths, dry_run=req.dry_run)
 
 
 @app.post("/optimizer/similar-folders/scan")
-async def api_similar_folders(req: ScanPathsRequest):
+def api_similar_folders(req: ScanPathsRequest):
     return {"groups": so.find_similar_folders(req.root_paths)}
 
 
 @app.post("/optimizer/merge-folders")
-async def api_merge_folders(req: MergeFoldersRequest):
+def api_merge_folders(req: MergeFoldersRequest):
     return so.merge_folders(req.source, req.destination, dry_run=req.dry_run)
 
 
 @app.get("/optimizer/c-drive-hogs")
-async def api_c_drive_hogs(min_size_mb: int = 100, top_n: int = 25):
+def api_c_drive_hogs(min_size_mb: int = 100, top_n: int = 25):
     return {"hogs": so.get_c_drive_hogs(min_size_mb=min_size_mb, top_n=top_n)}
 
 
 @app.get("/optimizer/drive-placement")
-async def api_drive_placement():
+def api_drive_placement():
     return so.get_drive_placement_advice()
 
 
 @app.post("/optimizer/scattered-files/scan")
-async def api_scattered_files(req: ScanPathsRequest):
+def api_scattered_files(req: ScanPathsRequest):
     return {"files": so.find_scattered_files(req.root_paths)}
 
 
 @app.post("/optimizer/scattered-files/consolidate")
-async def api_consolidate_scattered(req: MoveFilesRequest):
+def api_consolidate_scattered(req: MoveFilesRequest):
     return fe.move_items(req.paths, req.destination)
 
 
@@ -743,32 +811,32 @@ async def api_consolidate_scattered(req: MoveFilesRequest):
 # ---------------------------------------------------------------------------
 
 @app.post("/analyzer/run")
-async def api_analyzer_run(req: ScanPathsRequest, top_files: int = 50):
+def api_analyzer_run(req: ScanPathsRequest, top_files: int = 50):
     return da.analyze(req.root_paths, top_files=top_files)
 
 
 @app.post("/analyzer/largest-files")
-async def api_largest_files(req: ScanPathsRequest, limit: int = 100):
+def api_largest_files(req: ScanPathsRequest, limit: int = 100):
     return {"files": da.get_largest_files(req.root_paths, limit=limit)}
 
 
 @app.post("/analyzer/extension-stats")
-async def api_extension_stats(req: ScanPathsRequest):
+def api_extension_stats(req: ScanPathsRequest):
     return {"stats": da.get_extension_stats(req.root_paths)}
 
 
 @app.post("/analyzer/age-distribution")
-async def api_age_distribution(req: ScanPathsRequest):
+def api_age_distribution(req: ScanPathsRequest):
     return {"buckets": da.get_age_distribution(req.root_paths)}
 
 
 @app.post("/analyzer/orphaned-files")
-async def api_orphaned_files(req: ScanPathsRequest, limit: int = 200):
+def api_orphaned_files(req: ScanPathsRequest, limit: int = 200):
     return {"files": da.find_orphaned_files(req.root_paths, limit=limit)}
 
 
 @app.get("/analyzer/folder-tree")
-async def api_folder_tree(root_path: str, depth: int = 3):
+def api_folder_tree(root_path: str, depth: int = 3):
     return da.get_folder_tree(root_path, depth=depth)
 
 
@@ -778,6 +846,7 @@ async def api_folder_tree(root_path: str, depth: int = 3):
 
 @app.post("/transfer/internet-upload")
 async def api_internet_upload(req: InternetUploadRequest):
+    """Upload one file the user picked to file.io (the app's only outbound call)."""
     result = await it_.upload_file(req.file_path, expires=req.expires)
     if "error" in result:
         raise HTTPException(400, result["error"])
@@ -785,7 +854,7 @@ async def api_internet_upload(req: InternetUploadRequest):
 
 
 @app.post("/transfer/bluetooth")
-async def api_bluetooth_send():
+def api_bluetooth_send():
     return it_.launch_bluetooth_send()
 
 
@@ -794,64 +863,70 @@ async def api_bluetooth_send():
 # ---------------------------------------------------------------------------
 
 @app.get("/system/stats")
-async def api_system_stats():
+def api_system_stats():
     """Real-time CPU, RAM, disk I/O, and network snapshot."""
     return sm.get_full_snapshot()
 
 
 @app.get("/system/processes")
-async def api_system_processes(limit: int = 15):
+def api_system_processes(limit: int = 15):
     """Top processes by CPU usage."""
     return {"processes": sm.get_top_processes(limit=limit)}
 
 
 # ---------------------------------------------------------------------------
-# One-click full cleanup
+# One-click cleanup
 # ---------------------------------------------------------------------------
+
+ONE_CLICK_FOLDERS = ("Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos")
+
 
 class OneClickCleanupRequest(BaseModel):
     junk_session_id: Optional[int] = None
     delete_empty_folders: bool = True
+    # Ignored: empty-folder cleanup is limited to the user's library folders.
     root_paths: list[str] = []
+    dry_run: bool = False
+
+
+def one_click_folders() -> list[str]:
+    home = user_home()
+    return [os.path.join(home, name) for name in ONE_CLICK_FOLDERS
+            if name in LIBRARY_FOLDERS and os.path.isdir(os.path.join(home, name))]
 
 
 @app.post("/cleanup/one-click")
-async def api_one_click_cleanup(req: OneClickCleanupRequest):
-    """Perform safe automatic cleanup: junk files + empty folders."""
-    report: dict = {"steps": [], "errors": []}
+def api_one_click_cleanup(req: OneClickCleanupRequest):
+    """Safe automatic cleanup: cleanable junk plus empty folders in the user's
+    library folders. Everything goes to the Recycle Bin; the Recycle Bin
+    itself is never emptied here. Use dry_run to preview."""
+    report: dict = {"dry_run": req.dry_run, "steps": [], "errors": [], "bytes": 0}
 
-    # Step 1: Junk files
     try:
-        sid = req.junk_session_id
-        if sid is None:
-            sid = await get_latest_session_id()
-        junk_cats = scan_junk(sid or 0)
-        all_ids = [c["id"] for c in junk_cats if c.get("exists") and c.get("size_bytes", 0) > 0]
-        if all_ids:
-            result = delete_junk_categories(all_ids)
-            report["steps"].append({
-                "step": "Junk Cleaner",
-                "deleted": result.get("deleted", 0),
-                "errors": result.get("errors", []),
-            })
-        else:
-            report["steps"].append({"step": "Junk Cleaner", "deleted": 0, "errors": []})
+        junk_cats = scan_junk(_session_or_latest(req.junk_session_id))
+        ids = [c["id"] for c in junk_cats if c.get("can_clean") and not c.get("permanent")]
+        result = delete_junk_categories(ids, dry_run=req.dry_run) if ids else {
+            "deleted_bytes": 0, "categories": [], "errors": []}
+        report["steps"].append({
+            "step": "Junk Cleaner",
+            "deleted": sum(c.get("count", 0) for c in result.get("categories", [])),
+            "bytes": result.get("deleted_bytes", 0),
+            "errors": result.get("errors", []),
+        })
+        report["bytes"] += result.get("deleted_bytes", 0)
     except Exception as exc:
         report["errors"].append(f"Junk clean failed: {exc}")
 
-    # Step 2: Empty folders
-    if req.delete_empty_folders and req.root_paths:
+    if req.delete_empty_folders:
         try:
-            empty = so.scan_empty_folders(req.root_paths)
-            if empty:
-                result = so.delete_empty_folders([f["path"] for f in empty])
-                report["steps"].append({
-                    "step": "Empty Folders",
-                    "deleted": result.get("deleted", 0),
-                    "errors": result.get("errors", []),
-                })
-            else:
-                report["steps"].append({"step": "Empty Folders", "deleted": 0, "errors": []})
+            empty = so.scan_empty_folders(one_click_folders())
+            result = so.delete_empty_folders([f["path"] for f in empty], dry_run=req.dry_run)
+            report["steps"].append({
+                "step": "Empty Folders",
+                "deleted": result.get("deleted", 0),
+                "bytes": 0,
+                "errors": result.get("errors", []),
+            })
         except Exception as exc:
             report["errors"].append(f"Empty folder clean failed: {exc}")
 
@@ -864,9 +939,9 @@ async def api_one_click_cleanup(req: OneClickCleanupRequest):
 # ---------------------------------------------------------------------------
 
 @app.get("/report/export")
-async def api_export_report(session_id: Optional[int] = None):
+def api_export_report(session_id: Optional[int] = None):
     """Generate and return a self-contained HTML storage report."""
-    html = await re_.generate_html_report(session_id=session_id)
+    html = re_.generate_html_report(session_id=session_id)
     return Response(
         content=html,
         media_type="text/html",
@@ -879,7 +954,7 @@ async def api_export_report(session_id: Optional[int] = None):
 # ---------------------------------------------------------------------------
 
 @app.post("/cache/invalidate")
-async def api_invalidate_cache():
+def api_invalidate_cache():
     """Manually invalidate all cached responses (called after scan completes)."""
     _cache.invalidate_all()
     return {"cleared": True}
@@ -914,8 +989,7 @@ if __name__ == "__main__":
             *([] if getattr(sys, "frozen", False) else [logging.StreamHandler(sys.stdout)]),
         ],
     )
-    logger = logging.getLogger("storageSense")
-    logger.info("Backend starting — log: %s", log_file)
+    logger.info("Backend %s starting — log: %s", APP_VERSION, log_file)
 
     if args.background_scan:
         # Called by Task Scheduler
@@ -924,4 +998,6 @@ if __name__ == "__main__":
         _run_background_scan()
     else:
         import uvicorn
-        uvicorn.run("main:app", host=args.host, port=args.port, reload=False)
+        # Pass the app object: a "main:app" string would import this file a
+        # second time under a different module name.
+        uvicorn.run(app, host=args.host, port=args.port, reload=False)

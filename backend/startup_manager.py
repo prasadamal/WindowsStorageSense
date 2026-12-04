@@ -1,48 +1,89 @@
-"""
-Startup Manager — reads startup items from all sources:
-  1. Registry HKLM Run
-  2. Registry HKCU Run
-  3. Startup folder (per-user and all-users)
-  4. Windows Task Scheduler (scheduled tasks at logon)
+r"""
+Startup Manager: lists programs that start with Windows and lets the user
+enable or disable them.
 
-Requires elevation only for HKLM / Task Scheduler modifications.
-Enable/disable toggle is supported.
+Sources:
+  1. Registry Run keys (HKCU, HKLM, HKLM WOW6432Node), plus RunOnce (read-only)
+  2. Startup folders (per user and all users)
+  3. Task Scheduler tasks that trigger at logon (read-only)
+
+Enable / disable uses the same mechanism as Task Manager and Windows
+Settings: a flag under ...\Explorer\StartupApproved. The original Run entry is
+never removed, so a change made here can be undone from Task Manager and
+vice versa.
+
+Version 3.0 of this app disabled items by moving them to a non-standard
+``...\Run_disabled`` key. Those items are still listed (as disabled) and can
+be re-enabled, which moves them back.
 """
 
+from __future__ import annotations
+
+import csv
+import io
 import os
+import struct
 import subprocess
-from pathlib import Path
+import time
 from typing import Optional
 
 try:
     import winreg
     HAS_WINREG = True
 except ImportError:
+    winreg = None
     HAS_WINREG = False
 
 from database import get_connection
 
+RUN_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+RUN_WOW_KEY = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+RUN_ONCE_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"
+LEGACY_DISABLED_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run_disabled"
+APPROVED_ROOT = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved"
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+# StartupApproved values are 12 bytes: a flag DWORD then a FILETIME.
+# Even flag (0x02, 0x06) = enabled, odd (0x03, 0x07) = disabled.
+_ENABLED_BLOB = bytes([0x02]) + bytes(11)
 
-REG_RUN_PATHS = [
-    ("HKLM", winreg.HKEY_LOCAL_MACHINE if HAS_WINREG else None,
-     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-    ("HKLM_WOW", winreg.HKEY_LOCAL_MACHINE if HAS_WINREG else None,
-     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
-    ("HKCU", winreg.HKEY_CURRENT_USER if HAS_WINREG else None,
-     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-    ("HKCU_RUN_ONCE", winreg.HKEY_CURRENT_USER if HAS_WINREG else None,
-     r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
-]
 
-DISABLED_REG_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+def approved_blob(enabled: bool, now: Optional[float] = None) -> bytes:
+    if enabled:
+        return _ENABLED_BLOB
+    now = time.time() if now is None else now
+    filetime = int((now + 11644473600) * 10_000_000)
+    return struct.pack("<IQ", 0x03, filetime)
+
+
+def is_enabled_blob(data) -> bool:
+    if not data:
+        return True
+    return (bytes(data)[0] & 0x01) == 0
+
+
+def _hive(name: str):
+    return winreg.HKEY_LOCAL_MACHINE if name == "HKLM" else winreg.HKEY_CURRENT_USER
+
+
+def _locations() -> dict[str, dict]:
+    """location id -> where items live and where their enabled flag lives."""
+    appdata = os.environ.get("APPDATA", "")
+    programdata = os.environ.get("ProgramData", r"C:\ProgramData")
+    return {
+        "HKCU": {"kind": "registry", "hive": "HKCU", "key": RUN_KEY, "approved": "Run"},
+        "HKLM": {"kind": "registry", "hive": "HKLM", "key": RUN_KEY, "approved": "Run"},
+        "HKLM_WOW": {"kind": "registry", "hive": "HKLM", "key": RUN_WOW_KEY, "approved": "Run32"},
+        "HKCU_LEGACY": {"kind": "legacy", "hive": "HKCU", "key": LEGACY_DISABLED_KEY, "restore": "HKCU"},
+        "HKLM_LEGACY": {"kind": "legacy", "hive": "HKLM", "key": LEGACY_DISABLED_KEY, "restore": "HKLM"},
+        "STARTUP_USER": {"kind": "folder", "hive": "HKCU", "approved": "StartupFolder",
+                         "dir": os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")},
+        "STARTUP_ALL": {"kind": "folder", "hive": "HKLM", "approved": "StartupFolder",
+                        "dir": os.path.join(programdata, "Microsoft", "Windows", "Start Menu", "Programs", "StartUp")},
+    }
 
 
 def _impact_from_command(command: str) -> str:
-    """Crude heuristic: large known-heavy apps → High, unknown → Medium."""
+    """Crude heuristic: known heavy apps -> High, helpers -> Low, else Medium."""
     heavy = ["teams", "onedrive", "skype", "discord", "slack", "zoom", "antivirus", "security"]
     low = ["update", "helper", "notify", "tray"]
     c = command.lower()
@@ -53,167 +94,191 @@ def _impact_from_command(command: str) -> str:
     return "Medium"
 
 
-def _read_registry_run(label: str, hive, key_path: str) -> list[dict]:
-    if not HAS_WINREG or hive is None:
-        return []
-    items = []
+def _read_values(hive_name: str, key_path: str) -> list[tuple[str, object]]:
     try:
-        with winreg.OpenKey(hive, key_path, 0, winreg.KEY_READ) as key:
+        with winreg.OpenKey(_hive(hive_name), key_path, 0, winreg.KEY_READ) as key:
+            out = []
             i = 0
             while True:
                 try:
                     name, value, _ = winreg.EnumValue(key, i)
-                    i += 1
-                    items.append(
-                        {
-                            "name": name,
-                            "command": value,
-                            "source": "registry",
-                            "source_path": f"{label}\\{key_path}",
-                            "enabled": True,
-                            "impact": _impact_from_command(value),
-                        }
-                    )
                 except OSError:
                     break
+                out.append((name, value))
+                i += 1
+            return out
     except OSError:
-        pass
+        return []
+
+
+def _approved_state(hive_name: str, approved_subkey: str, name: str) -> bool:
+    try:
+        with winreg.OpenKey(_hive(hive_name), APPROVED_ROOT + "\\" + approved_subkey,
+                            0, winreg.KEY_READ) as key:
+            data, _ = winreg.QueryValueEx(key, name)
+            return is_enabled_blob(data)
+    except OSError:
+        return True
+
+
+def _item(name, command, source, location, source_path, enabled, toggleable=True, impact=None):
+    return {
+        "name": name,
+        "command": str(command),
+        "source": source,
+        "location": location,
+        "source_path": source_path,
+        "enabled": enabled,
+        "toggleable": toggleable,
+        "needs_admin": location.startswith("HKLM") or location == "STARTUP_ALL",
+        "impact": impact or _impact_from_command(str(command)),
+    }
+
+
+def _registry_items() -> list[dict]:
+    items = []
+    for loc_id, loc in _locations().items():
+        if loc["kind"] == "registry":
+            for name, value in _read_values(loc["hive"], loc["key"]):
+                enabled = _approved_state(loc["hive"], loc["approved"], name)
+                items.append(_item(name, value, "registry", loc_id,
+                                   f"{loc['hive']}\\{loc['key']}", enabled))
+        elif loc["kind"] == "legacy":
+            for name, value in _read_values(loc["hive"], loc["key"]):
+                items.append(_item(name, value, "registry", loc_id,
+                                   f"{loc['hive']}\\{loc['key']}", False))
+    for name, value in _read_values("HKCU", RUN_ONCE_KEY):
+        items.append(_item(name, value, "registry", "HKCU_RUNONCE",
+                           f"HKCU\\{RUN_ONCE_KEY}", True, toggleable=False))
     return items
 
 
-def _read_startup_folder(path: str, source_label: str) -> list[dict]:
+def _startup_folder_items() -> list[dict]:
     items = []
-    if not os.path.isdir(path):
-        return items
-    for entry in os.scandir(path):
-        if entry.is_file():
-            items.append(
-                {
-                    "name": entry.name,
-                    "command": entry.path,
-                    "source": "startup_folder",
-                    "source_path": path,
-                    "enabled": True,
-                    "impact": "Medium",
-                }
-            )
+    for loc_id, loc in _locations().items():
+        if loc["kind"] != "folder" or not os.path.isdir(loc["dir"]):
+            continue
+        try:
+            entries = list(os.scandir(loc["dir"]))
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file() or entry.name.lower() == "desktop.ini":
+                continue
+            enabled = _approved_state(loc["hive"], loc["approved"], entry.name) if HAS_WINREG else True
+            items.append(_item(entry.name, entry.path, "startup_folder", loc_id,
+                               loc["dir"], enabled, impact="Medium"))
     return items
 
 
-def _read_scheduled_tasks_logon() -> list[dict]:
-    """Use schtasks to list tasks that trigger at logon."""
-    items = []
+def parse_schtasks_csv(output: str) -> list[dict]:
+    """Parse ``schtasks /Query /FO CSV /V`` output into logon-triggered tasks."""
+    items: list[dict] = []
+    seen: set[str] = set()
+    header: Optional[list[str]] = None
+    for row in csv.reader(io.StringIO(output)):
+        if not row:
+            continue
+        if row[0] == "HostName":
+            header = row
+            continue
+        if header is None or len(row) != len(header):
+            continue
+        rec = dict(zip(header, row))
+        task = rec.get("TaskName", "")
+        schedule = (rec.get("Schedule Type", "") + " " + rec.get("Schedule", "")).lower()
+        if "logon" not in schedule and "log on" not in schedule:
+            continue
+        if not task or task in seen or task.lower().startswith("\\microsoft\\"):
+            continue
+        seen.add(task)
+        state = rec.get("Scheduled Task State", "Enabled").strip().lower()
+        items.append(_item(task.rsplit("\\", 1)[-1], rec.get("Task To Run", ""),
+                           "task_scheduler", "TASK", task, state != "disabled",
+                           toggleable=False, impact="Medium"))
+    return items
+
+
+def _scheduled_task_items() -> list[dict]:
     try:
         result = subprocess.run(
             ["schtasks", "/Query", "/FO", "CSV", "/V"],
-            capture_output=True,
-            text=True,
-            timeout=30,
+            capture_output=True, text=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        lines = result.stdout.splitlines()
-        if len(lines) < 2:
-            return items
-        headers = [h.strip('"') for h in lines[0].split(",")]
-        for line in lines[1:]:
-            if '"At log on"' in line or "ONLOGON" in line.upper():
-                cols = line.split(",")
-                if len(cols) >= 2:
-                    name = cols[0].strip('"').split("\\")[-1]
-                    cmd = cols[1].strip('"') if len(cols) > 1 else ""
-                    items.append(
-                        {
-                            "name": name,
-                            "command": cmd,
-                            "source": "task_scheduler",
-                            "source_path": cols[0].strip('"'),
-                            "enabled": True,
-                            "impact": "Medium",
-                        }
-                    )
     except Exception:
-        pass
-    return items
+        return []
+    return parse_schtasks_csv(result.stdout)
 
 
 def list_startup_items() -> list[dict]:
     """Collect startup items from all sources."""
-    items: list[dict] = []
+    if not HAS_WINREG:
+        raise RuntimeError("The startup manager is only available on Windows")
+    items = _registry_items() + _startup_folder_items() + _scheduled_task_items()
 
-    # Registry Run keys
-    for label, hive, path in REG_RUN_PATHS:
-        items.extend(_read_registry_run(label, hive, path))
-
-    # Startup folders
-    user_startup = os.path.join(
-        os.environ.get("APPDATA", ""),
-        r"Microsoft\Windows\Start Menu\Programs\Startup",
-    )
-    all_startup = os.path.join(
-        os.environ.get("ProgramData", r"C:\ProgramData"),
-        r"Microsoft\Windows\Start Menu\Programs\StartUp",
-    )
-    items.extend(_read_startup_folder(user_startup, "Startup Folder (User)"))
-    items.extend(_read_startup_folder(all_startup, "Startup Folder (All Users)"))
-
-    # Scheduled tasks at logon
-    items.extend(_read_scheduled_tasks_logon())
-
-    # Persist
     conn = get_connection()
     try:
         conn.execute("DELETE FROM startup_items")
-        for item in items:
-            conn.execute(
-                """
-                INSERT INTO startup_items(name, command, source, source_path, enabled, impact)
-                VALUES(?,?,?,?,?,?)
-                """,
-                (
-                    item["name"],
-                    item.get("command", ""),
-                    item["source"],
-                    item.get("source_path", ""),
-                    1 if item.get("enabled", True) else 0,
-                    item.get("impact", "Medium"),
-                ),
-            )
+        conn.executemany(
+            "INSERT INTO startup_items(name, command, source, source_path, enabled, impact) "
+            "VALUES(?,?,?,?,?,?)",
+            [(i["name"], i["command"], i["source"], i["source_path"],
+              1 if i["enabled"] else 0, i["impact"]) for i in items],
+        )
         conn.commit()
     finally:
         conn.close()
-
     return items
 
 
-def toggle_startup_item(name: str, source_path: str, enabled: bool) -> dict:
-    """Enable or disable a registry-based startup item."""
+def _location_from_source_path(source_path: str) -> Optional[str]:
+    """Best-effort mapping for clients that only send the old source_path."""
+    sp = source_path.upper()
+    if "RUN_DISABLED" in sp:
+        return "HKLM_LEGACY" if sp.startswith("HKLM") else "HKCU_LEGACY"
+    if "WOW6432NODE" in sp:
+        return "HKLM_WOW"
+    if sp.startswith("HKLM"):
+        return "HKLM"
+    if sp.startswith("HKCU"):
+        return "HKCU"
+    return None
+
+
+def _set_approved(hive_name: str, approved_subkey: str, name: str, enabled: bool) -> None:
+    with winreg.CreateKeyEx(_hive(hive_name), APPROVED_ROOT + "\\" + approved_subkey,
+                            0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, name, 0, winreg.REG_BINARY, approved_blob(enabled))
+
+
+def toggle_startup_item(name: str, location: Optional[str], enabled: bool,
+                        source_path: str = "") -> dict:
+    """Enable or disable a startup item."""
     if not HAS_WINREG:
-        return {"success": False, "error": "winreg not available (non-Windows)"}
+        return {"success": False, "error": "The startup manager is only available on Windows"}
+    loc_id = location or _location_from_source_path(source_path)
+    loc = _locations().get(loc_id or "")
+    if loc is None:
+        return {"success": False, "error": "This kind of startup item cannot be changed here"}
     try:
-        if "HKLM" in source_path:
-            hive = winreg.HKEY_LOCAL_MACHINE
-            key_path = source_path.split("\\", 1)[1]
-        else:
-            hive = winreg.HKEY_CURRENT_USER
-            key_path = source_path.split("\\", 1)[1] if "\\" in source_path else source_path
-
-        if not enabled:
-            # Move to disabled key
-            with winreg.OpenKey(hive, key_path, 0, winreg.KEY_READ) as key:
+        if loc["kind"] in ("registry", "folder"):
+            _set_approved(loc["hive"], loc["approved"], name, enabled)
+        elif loc["kind"] == "legacy":
+            if not enabled:
+                return {"success": True}  # already disabled
+            # Move the value back from Run_disabled to Run and mark it enabled.
+            target = _locations()[loc["restore"]]
+            with winreg.OpenKey(_hive(loc["hive"]), loc["key"], 0,
+                                winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
                 value, vtype = winreg.QueryValueEx(key, name)
-            with winreg.OpenKey(hive, key_path, 0, winreg.KEY_WRITE) as key:
+                with winreg.CreateKeyEx(_hive(target["hive"]), target["key"], 0,
+                                        winreg.KEY_SET_VALUE) as run:
+                    winreg.SetValueEx(run, name, 0, vtype, value)
                 winreg.DeleteValue(key, name)
-            disabled_path = key_path.replace("Run", "Run_disabled")
-            with winreg.CreateKey(hive, disabled_path) as key:
-                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
-        else:
-            disabled_path = source_path.replace("Run", "Run_disabled").split("\\", 1)[1]
-            with winreg.OpenKey(hive, disabled_path, 0, winreg.KEY_READ) as key:
-                value, vtype = winreg.QueryValueEx(key, name)
-            with winreg.OpenKey(hive, disabled_path, 0, winreg.KEY_WRITE) as key:
-                winreg.DeleteValue(key, name)
-            with winreg.CreateKey(hive, key_path) as key:
-                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
-
+            _set_approved(target["hive"], target["approved"], name, True)
         return {"success": True}
-    except Exception as e:
+    except PermissionError:
+        return {"success": False, "error": "Administrator rights are needed to change this item"}
+    except OSError as e:
         return {"success": False, "error": str(e)}

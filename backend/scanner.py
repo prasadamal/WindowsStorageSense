@@ -1,33 +1,47 @@
 """
-Async disk scanner — Phase 1 core.
+Disk scanner.
 
-Scans drives recursively in background threads, writes results to SQLite,
-and exposes progress via an asyncio Queue so the API layer can stream updates.
+Scans drives recursively in a background thread and writes results to
+SQLite; the API layer polls ``get_scan_status`` for progress.
 
 Safety rules enforced:
   • Blocked paths are skipped.
   • Symlinks are flagged and not followed recursively.
   • Long paths use the \\?\\ prefix.
-  • All I/O runs in a thread pool to keep the event loop free.
+  • Scans run in a background thread; the API stays responsive.
 """
 
-import asyncio
 import json
 import os
-import sqlite3
 import stat
-import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import AsyncGenerator, Optional
+from typing import Optional
 
 import psutil
 
-from database import get_connection, init_db
-from safety import BLOCKED_PATHS, enforce_extended_path, is_blocked_path
+from database import get_connection
+from safety import enforce_extended_path, is_protected_tree
 
-_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="scanner")
+_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="scanner")
+
+# Scan sessions to keep. Every full scan stores one row per file, so old
+# sessions are pruned or the database grows by hundreds of MB per scan.
+KEEP_SESSIONS = 2
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _is_link_or_junction(path: str) -> bool:
+    """os.walk on Python 3.11 follows NTFS junctions; treat them like symlinks."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 # ---------------------------------------------------------------------------
@@ -160,11 +174,11 @@ def _scan_drive_sync(
 
     try:
         for root, dirs, files in os.walk(drive_path, topdown=True, followlinks=False):
-            # Skip blocked paths
+            # Skip system areas, symlinks and junctions
             dirs[:] = [
                 d for d in dirs
-                if not is_blocked_path(os.path.join(root, d))
-                and not os.path.islink(os.path.join(root, d))
+                if not is_protected_tree(os.path.join(root, d))
+                and not _is_link_or_junction(os.path.join(root, d))
             ]
 
             for fname in files:
@@ -200,11 +214,12 @@ def _scan_drive_sync(
 
 
 # ---------------------------------------------------------------------------
-# Public async API
+# Public API (synchronous; FastAPI runs callers in its threadpool)
 # ---------------------------------------------------------------------------
 
-async def start_scan(drive_paths: list[str]) -> int:
+def start_scan(drive_paths: list[str]) -> int:
     """Create a scan session and launch background scanning. Returns session_id."""
+    drive_paths = [d for d in drive_paths if os.path.isdir(d)]
     conn = get_connection()
     try:
         cur = conn.execute(
@@ -216,20 +231,17 @@ async def start_scan(drive_paths: list[str]) -> int:
     finally:
         conn.close()
 
-    asyncio.get_event_loop().run_in_executor(
-        _executor, _run_full_scan, session_id, drive_paths
-    )
+    _executor.submit(_run_full_scan, session_id, drive_paths)
     return session_id
 
 
 def _run_full_scan(session_id: int, drive_paths: list[str]) -> None:
-    """Runs in a thread — scans all drives and marks session complete."""
+    """Runs in a thread: scans all drives, marks the session complete, prunes old ones."""
     conn = get_connection()
     progress: list[int] = []
     try:
-        total = 0
         for drive in drive_paths:
-            total += _scan_drive_sync(drive, session_id, progress)
+            _scan_drive_sync(drive, session_id, progress)
         conn.execute(
             "UPDATE scan_sessions SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
             ("complete", session_id),
@@ -241,11 +253,54 @@ def _run_full_scan(session_id: int, drive_paths: list[str]) -> None:
             (f"error: {exc}", session_id),
         )
         conn.commit()
+        return
+    finally:
+        conn.close()
+    try:
+        prune_old_sessions(KEEP_SESSIONS)
+    except Exception:
+        pass
+
+
+def mark_interrupted_sessions() -> None:
+    """Sessions still marked running at startup were cut off by an app exit."""
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE scan_sessions SET status='interrupted' WHERE status='running'")
+        conn.commit()
     finally:
         conn.close()
 
 
-async def get_scan_status(session_id: int) -> dict:
+def prune_old_sessions(keep: int = KEEP_SESSIONS) -> int:
+    """Delete all but the newest *keep* completed sessions (and failed ones). Returns count removed."""
+    conn = get_connection()
+    try:
+        keep_ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM scan_sessions WHERE status='complete' ORDER BY id DESC LIMIT ?",
+            (keep,),
+        ).fetchall()]
+        running_ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM scan_sessions WHERE status='running'"
+        ).fetchall()]
+        protect = set(keep_ids) | set(running_ids)
+        old_ids = [r["id"] for r in conn.execute("SELECT id FROM scan_sessions").fetchall()
+                   if r["id"] not in protect]
+        for sid in old_ids:
+            conn.execute(
+                "DELETE FROM duplicate_files WHERE group_id IN "
+                "(SELECT id FROM duplicate_groups WHERE session_id=?)", (sid,))
+            conn.execute("DELETE FROM duplicate_groups WHERE session_id=?", (sid,))
+            conn.execute("DELETE FROM junk_items WHERE session_id=?", (sid,))
+            conn.execute("DELETE FROM files WHERE session_id=?", (sid,))
+            conn.execute("DELETE FROM scan_sessions WHERE id=?", (sid,))
+        conn.commit()
+        return len(old_ids)
+    finally:
+        conn.close()
+
+
+def get_scan_status(session_id: int) -> dict:
     conn = get_connection()
     try:
         row = conn.execute(
@@ -267,7 +322,7 @@ async def get_scan_status(session_id: int) -> dict:
         conn.close()
 
 
-async def get_top_files(session_id: int, limit: int = 50) -> list[dict]:
+def get_top_files(session_id: int, limit: int = 50) -> list[dict]:
     """Return the largest files from a completed scan."""
     conn = get_connection()
     try:
@@ -287,7 +342,7 @@ async def get_top_files(session_id: int, limit: int = 50) -> list[dict]:
         conn.close()
 
 
-async def get_category_summary(session_id: int) -> list[dict]:
+def get_category_summary(session_id: int) -> list[dict]:
     """Return total size per file category."""
     conn = get_connection()
     try:
@@ -308,7 +363,7 @@ async def get_category_summary(session_id: int) -> list[dict]:
         conn.close()
 
 
-async def get_latest_session_id() -> Optional[int]:
+def get_latest_session_id() -> Optional[int]:
     conn = get_connection()
     try:
         row = conn.execute(
