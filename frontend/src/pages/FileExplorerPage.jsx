@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   FolderOpen, File, ChevronRight, ArrowLeft, Home, Search,
@@ -157,11 +158,12 @@ export default function FileExplorerPage() {
   // -------------------------------------------------------------------------
   // File operations
   // -------------------------------------------------------------------------
-  const handleOpen = async (entry) => {
+  const navigateRoute = useNavigate();
+  const handleOpen = (entry) => {
     if (entry.is_dir) {
       navigate(entry.path);
     } else {
-      await api.post('/explorer/open', { path: entry.path });
+      navigateRoute('/view', { state: { path: entry.path } });
     }
   };
 

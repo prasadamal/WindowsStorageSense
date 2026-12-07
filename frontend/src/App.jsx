@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { BrowserRouter, Routes, Route, NavLink, Navigate, useNavigate } from 'react-router-dom';
+import { HashRouter, Routes, Route, NavLink, Navigate, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, HardDrive, Files, Copy, Trash2, Gamepad2,
   Download, FolderOpen, Settings, Rocket, RefreshCw, Shield,
@@ -30,6 +30,7 @@ import MediaOrganizerPage from './pages/MediaOrganizerPage';
 import QuickTransferPage from './pages/QuickTransferPage';
 import SmartOptimizerPage from './pages/SmartOptimizerPage';
 import DeepAnalyzerPage from './pages/DeepAnalyzerPage';
+import ViewerPage from './pages/ViewerPage';
 import SystemMonitorPage from './pages/SystemMonitorPage';
 
 // ---------------------------------------------------------------------------
@@ -48,6 +49,7 @@ const NAV_SECTIONS = [
     label: 'Explore',
     items: [
       { to: '/explorer', icon: FolderSearch, label: 'File Explorer' },
+      { to: '/view', icon: Files, label: 'Open File' },
     ],
   },
   {
@@ -178,6 +180,15 @@ function AppInner() {
   const { onboardingComplete, setOnboardingComplete, fetchDrives, fetchSettings } = useStore();
   const [checking, setChecking] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const navigate = useNavigate();
+  useEffect(() => {
+    const bridge = window.electron;
+    if (checking || !onboardingComplete || !bridge?.onOpenViewer) return;
+    const open = (path) => { if (path) navigate('/view', { state: { path } }); };
+    const off = bridge.onOpenViewer(open);
+    bridge.takePendingViewer?.().then(open).catch(() => {});
+    return off;
+  }, [checking, onboardingComplete, navigate]);
 
   useEffect(() => {
     const done = localStorage.getItem('onboarding_complete') === 'true';
@@ -232,6 +243,7 @@ function AppInner() {
             <Route path="/dashboard"       element={wrap(<Dashboard />)} />
             <Route path="/analyzer"        element={wrap(<DeepAnalyzerPage />)} />
             <Route path="/system"          element={wrap(<SystemMonitorPage />)} />
+            <Route path="/view"            element={wrap(<ViewerPage />)} />
             <Route path="/explorer"        element={wrap(<FileExplorerPage />)} />
             <Route path="/optimizer"       element={wrap(<SmartOptimizerPage />)} />
             <Route path="/media"           element={wrap(<MediaOrganizerPage />)} />
@@ -256,10 +268,10 @@ function AppInner() {
 
 export default function App() {
   return (
-    <BrowserRouter>
+    <HashRouter>
       <ToastProvider>
         <AppInner />
       </ToastProvider>
-    </BrowserRouter>
+    </HashRouter>
   );
 }

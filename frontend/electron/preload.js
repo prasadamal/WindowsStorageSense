@@ -5,9 +5,19 @@
  * Nothing from Node/Electron leaks into the renderer directly.
  */
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electron', {
+  pickFile: () => ipcRenderer.invoke('viewer-pick-file'),
+  pickFolder: () => ipcRenderer.invoke('viewer-pick-folder'),
+  pickArchiveDestination: (format) => ipcRenderer.invoke('viewer-save-archive', format),
+  filePathForDrop: (file) => webUtils.getPathForFile(file),
+  takePendingViewer: () => ipcRenderer.invoke('viewer-pending'),
+  onOpenViewer: (callback) => {
+    const listener = (_, path) => callback(path);
+    ipcRenderer.on('viewer-open', listener);
+    return () => ipcRenderer.removeListener('viewer-open', listener);
+  },
   /** Base URL of the local FastAPI backend */
   getApiUrl: ()           => ipcRenderer.invoke('api-url'),
 

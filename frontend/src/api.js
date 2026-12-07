@@ -47,7 +47,8 @@ api.interceptors.response.use(
   (error) => {
     // Normalize the error message so components can rely on error.message
     const detail =
-      error.response?.data?.detail ||
+      error.response?.data?.detail?.message ||
+      (typeof error.response?.data?.detail === 'string' ? error.response.data.detail : null) ||
       error.response?.data?.message ||
       error.message ||
       'Unknown error';

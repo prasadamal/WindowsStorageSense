@@ -68,6 +68,7 @@ logger = logging.getLogger("storageSense")
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 ALLOWED_ORIGINS = [
+    "app://viewer",            # packaged Electron UI
     "file://",                 # packaged Electron app (file:// pages)
     "null",                    # some Chromium versions send this for file://
     "http://localhost:3000",   # Vite dev server
@@ -124,6 +125,8 @@ app = FastAPI(
     title="WindowsStorageSense API",
     version=APP_VERSION,
     lifespan=lifespan,
+    # This local-only app does not export traces, metrics or logs.
+    telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
     docs_url=None,
     redoc_url=None,
     openapi_url=None,

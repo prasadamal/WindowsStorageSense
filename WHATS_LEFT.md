@@ -1,5 +1,13 @@
 # What's left
 
+**Release candidate update:** The integrated viewer covers the core media,
+image, PDF, archive and text workflows, and Windows file-open integration is
+wired. The notes below document the original scope. Remaining polish includes
+media frame-step, screenshot and volume boost; image filmstrip and slideshow;
+PDF thumbnails and outline; and Markdown/CSV presentation. A Windows install
+smoke test, publisher name, app license, signing, auto-update, and publishing
+remain separate release gates. Cleanup still uses the Recycle Bin by default.
+
 Status as of 4 December 2026, branch `claude/clever-archimedes-rhafm3` (not merged).
 
 Goal: a release that stands out. That means the storage tools *plus* built-in

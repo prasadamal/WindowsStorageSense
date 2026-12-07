@@ -19,7 +19,7 @@ env:
   # psutil + PyInstaller support on Windows. Python 3.12 works too but
   # PyInstaller bootstrap is marginally slower on 3.12 as of early 2025.
   PYTHON_VERSION: '3.11'
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
 
 jobs:
   test:
@@ -114,6 +114,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: WindowsStorageSense-installer
+          if-no-files-found: error
           path: |
             frontend/dist-electron/*.exe
             frontend/dist-electron/*.yml

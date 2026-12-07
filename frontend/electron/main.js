@@ -11,15 +11,22 @@
 
 const {
   app, BrowserWindow, Tray, Menu, shell, ipcMain,
-  nativeImage, dialog,
+  nativeImage, dialog, protocol, net,
 } = require('electron');
 const path    = require('path');
+const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 const http    = require('http');
 const fs      = require('fs');
 const crypto  = require('crypto');
 
 const isDev     = process.env.NODE_ENV === 'development';
+const UI_URL    = 'app://viewer/index.html';
+const UI_ROOT   = path.join(__dirname, '..', 'dist');
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true },
+}]);
 const API_PORT  = 8765;
 const API_URL   = `http://127.0.0.1:${API_PORT}`;
 
@@ -28,6 +35,8 @@ let splashWindow = null;
 let tray         = null;
 let pythonProcess = null;
 let backendExitInfo = null;
+let pendingViewer = null;
+let viewerReady = false;
 
 // Random secret for this launch. The backend rejects any request that does
 // not carry it, so web pages and other local programs cannot drive the API.
@@ -230,7 +239,7 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       // Allow local file: loads and the local API
-      webSecurity: !isDev,
+      webSecurity: true,
     },
     show: false,
     titleBarStyle: 'hidden',
@@ -246,7 +255,7 @@ function createMainWindow() {
     mainWindow.loadURL('http://localhost:3000');
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    mainWindow.loadURL(UI_URL);
   }
 
   mainWindow.once('ready-to-show', () => {
@@ -266,6 +275,7 @@ function createMainWindow() {
     }
   });
 
+  mainWindow.webContents.on('did-start-loading', () => { viewerReady = false; });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // Open web links in the system browser; nothing else.
     if (isWebUrl(url)) shell.openExternal(url);
@@ -344,13 +354,59 @@ function isWebUrl(url) {
 }
 
 function isAppUrl(url) {
-  return isDev ? url.startsWith('http://localhost:3000') : url.startsWith('file://');
+  try {
+    const target = new URL(url);
+    if (isDev) return target.origin === 'http://localhost:3000';
+    target.hash = '';
+    return target.href === UI_URL;
+  } catch {
+    return false;
+  }
 }
 
 function fromAppWindow(event) {
   return Boolean(mainWindow) && event.sender === mainWindow.webContents
     && isAppUrl(event.senderFrame?.url || '');
 }
+
+const adjustViewerQueue = (args, cwd) => {
+  const candidates = args.slice(isDev || !app.isPackaged ? 2 : 1);
+  for (const arg of candidates) {
+    if (arg.startsWith('-')) continue;
+    const filename = path.resolve(cwd, arg);
+    try {
+      if (!fs.statSync(filename).isFile()) continue;
+    } catch { continue; }
+    pendingViewer = filename;
+    if (viewerReady && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('viewer-open', filename);
+      pendingViewer = null;
+    }
+    break;
+  }
+};
+ipcMain.handle('viewer-pending', (event) => {
+  if (!fromAppWindow(event)) return null;
+  viewerReady = true;
+  const filename = pendingViewer;
+  pendingViewer = null;
+  return filename;
+});
+async function chooseViewerPath(event, properties) {
+  if (!fromAppWindow(event)) return null;
+  const result = await dialog.showOpenDialog(mainWindow, { properties });
+  return result.canceled ? null : result.filePaths[0];
+}
+ipcMain.handle('viewer-pick-file', (event) => chooseViewerPath(event, ['openFile']));
+ipcMain.handle('viewer-pick-folder', (event) => chooseViewerPath(event, ['openDirectory', 'createDirectory']));
+ipcMain.handle('viewer-save-archive', async (event, format) => {
+  if (!fromAppWindow(event) || !['zip', '7z', 'tar'].includes(format)) return null;
+  const result = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: 'Archive.' + format,
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  });
+  return result.canceled ? null : result.filePath;
+});
 
 ipcMain.handle('api-url',        ()         => API_URL);
 ipcMain.handle('api-token',      (event)    => (fromAppWindow(event) ? API_TOKEN : null));
@@ -392,6 +448,21 @@ ipcMain.handle('open-report', async () => {
 // ---------------------------------------------------------------------------
 
 app.whenReady().then(async () => {
+  if (!gotLock) return;
+  protocol.handle('app', (request) => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname !== 'viewer' || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 404 });
+      const filename = path.resolve(UI_ROOT, '.' + decodeURIComponent(url.pathname));
+      const relative = path.relative(UI_ROOT, filename);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !fs.statSync(filename).isFile()) {
+        return new Response(null, { status: 404 });
+      }
+      return net.fetch(pathToFileURL(filename).href, { method: request.method });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+  });
   // Show splash immediately so users see feedback right away
   createSplash();
   setSplashProgress(5, 'Initialising…');
@@ -439,7 +510,9 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  adjustViewerQueue(process.argv, process.cwd());
+  app.on('second-instance', (_event, argv, cwd) => {
+    adjustViewerQueue(argv, cwd);
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();

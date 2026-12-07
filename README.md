@@ -8,7 +8,7 @@ A modern Windows desktop utility that brings **WinDirStat + Revo Uninstaller + T
 
 | Layer     | Technology |
 |-----------|------------|
-| Frontend  | Electron 30 + React 18 + Tailwind CSS + Recharts |
+| Frontend  | Electron 45 + React 18 + Tailwind CSS + Recharts |
 | Backend   | Python 3.11 FastAPI (local HTTP on `127.0.0.1:8765`) |
 | Database  | SQLite (all data stays on-device, never leaves the machine) |
 | Packaging | PyInstaller → one-directory bundle; electron-builder → NSIS installer |
@@ -57,12 +57,21 @@ On launch Electron generates a random per-launch API token, starts `resources/ba
 
 ---
 
+## Built-in file viewers
+
+Open **Open File** in the sidebar, double-click a file in File Explorer,
+drop a file onto the viewer, or use **Open with** in Windows. The app
+supports audio and video (native playback or FFmpeg fallback), images
+(including multi-page TIFF), searchable PDFs, text/JSON, and archives.
+Archive extraction is a separate, explicit action, and existing files are
+not overwritten. Unsupported file types can still be opened with another app.
+
 ## Building a Windows Installer (EXE)
 
 ### Prerequisites (Windows)
 
 - **Python 3.11+** — [python.org](https://www.python.org/downloads/)
-- **Node.js 18+** — [nodejs.org](https://nodejs.org/)
+- **Node.js 24** — [nodejs.org](https://nodejs.org/)
 - **Git**
 
 ### One-command build
