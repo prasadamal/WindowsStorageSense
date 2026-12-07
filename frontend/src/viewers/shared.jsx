@@ -22,7 +22,7 @@ export function useData(load, key) {
     );
     return () => controller.abort();
   }, [key]);
-  return response?.key === key ? response : {};
+  return response && response.key === key ? response : {};
 }
 
 export function Status({ error, children }) {
