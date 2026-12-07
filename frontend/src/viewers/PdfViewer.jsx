@@ -7,14 +7,16 @@ import { Button, Panel, Status, mediaUrl } from './shared';
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 
-function PdfPage({ pdf, number, zoom, setError }) {
+function PdfPage({ pdf, number, zoom, setError, onVisible }) {
   const anchor = useRef(null);
   const canvas = useRef(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: '700px' });
     observer.observe(anchor.current);
-    return () => observer.disconnect();
+    const track = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) onVisible(number); }, { threshold: .35 });
+    track.observe(anchor.current);
+    return () => { observer.disconnect(); track.disconnect(); };
   }, []);
   useEffect(() => {
     if (!visible) return;
@@ -49,7 +51,16 @@ export default function PdfViewer({ file }) {
   const [find, setFind] = useState('');
   const [matches, setMatches] = useState(null);
   const [searching, setSearching] = useState(false);
-  const [page, setPage] = useState('1');
+  const positionKey = 'wss.pdf:' + file.path;
+  const [savedPage] = useState(() => Math.max(1, Number(localStorage.getItem(positionKey)) || 1));
+  const [page, setPage] = useState(String(savedPage));
+  const [outline, setOutline] = useState([]);
+  const [showOutline, setShowOutline] = useState(false);
+  const scroller = useRef(null);
+  const pendingResume = useRef(savedPage > 1);
+  const remember = (number) => {
+    if (!pendingResume.current) localStorage.setItem(positionKey, String(number));
+  };
   const query = useRef(0);
   useEffect(() => {
     let active = true;
@@ -62,10 +73,26 @@ export default function PdfViewer({ file }) {
     }
     const task = getDocument({ ...(worker ? { worker } : {}), url: mediaUrl('/view/file', file.signed), isEvalSupported: false, stopAtErrors: false });
     task.onPassword = (update, reason) => { if (active) setChallenge({ update, reason }); };
-    task.promise.then((pdf) => { if (active) { setChallenge(null); setDoc(pdf); } },
+    task.promise.then((pdf) => { if (active) { setChallenge(null); setDoc(pdf);
+      pdf.getOutline().then((items) => { if (active) setOutline(items || []); }).catch(() => {}); } },
       (err) => { if (active) setError(err); });
     return () => { active = false; query.current++; task.destroy().catch(() => {}).finally(() => { worker?.destroy(); port?.terminate(); }); };
   }, [file.signed]);
+  async function openOutline(dest) {
+    try {
+      const target = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+      if (!target?.length) return;
+      const index = typeof target[0] === 'number' ? target[0] : await doc.getPageIndex(target[0]);
+      jump(index + 1);
+    } catch (err) { setError(err); }
+  }
+  function renderOutline(items, depth = 0) {
+    if (depth > 12) return null;
+    return <ul className={depth ? 'ml-4' : ''}>{items.map((item, i) => <li key={i}>
+      <button type="button" disabled={!item.dest} className="px-1 py-1 text-left hover:underline" onClick={() => openOutline(item.dest)}>{item.title}</button>
+      {!!item.items?.length && renderOutline(item.items, depth + 1)}
+    </li>)}</ul>;
+  }
   async function search(event) {
     event.preventDefault();
     const needle = find.trim().toLowerCase();
@@ -86,6 +113,8 @@ export default function PdfViewer({ file }) {
   }
   function jump(number) {
     document.getElementById('pdf-page-' + number)?.scrollIntoView({ block: 'start' });
+    pendingResume.current = false;
+    remember(number);
     setPage(String(number));
   }
   return <>
@@ -100,6 +129,8 @@ export default function PdfViewer({ file }) {
         <Button onClick={() => setZoom(Math.max(.5, zoom - .15))}>Zoom out</Button>
         <Button onClick={() => setZoom(1)}>100%</Button>
         <Button onClick={() => setZoom(Math.min(3, zoom + .15))}>Zoom in</Button>
+        {savedPage > 1 && savedPage <= doc.numPages && <Button onClick={() => jump(savedPage)}>Resume page {savedPage}</Button>}
+        {outline.length > 0 && <Button onClick={() => setShowOutline(!showOutline)}>{showOutline ? 'Hide outline' : 'Show outline'}</Button>}
         <Button onClick={() => setDark(!dark)}>{dark ? 'Light pages' : 'Dark pages'}</Button>
         {window.electron?.platform === 'win32' && <Button onClick={() => api.post('/view/print', { path: file.path }).catch(setError)}>Print via Windows</Button>}
         <form onSubmit={(e) => { e.preventDefault(); jump(Math.max(1, Math.min(doc.numPages, Number(page) || 1))); }}>
@@ -111,8 +142,9 @@ export default function PdfViewer({ file }) {
         </form>
       </Panel>
       {matches && <Panel>{matches.length ? matches.slice(0, 100).map((i) => <Button key={i} onClick={() => jump(i)}>Page {i}</Button>) : 'No matches in the PDF text.'}</Panel>}
-      <div className={'max-h-[68vh] space-y-6 overflow-auto rounded bg-slate-950 p-3 ' + (dark ? '[&_canvas]:invert' : '')}>
-        {Array.from({ length: doc.numPages }, (_, i) => <PdfPage key={i} pdf={doc} number={i + 1} zoom={zoom} setError={setError} />)}
+      {showOutline && <nav className="my-2 max-h-48 overflow-auto rounded bg-slate-800 p-3" aria-label="PDF outline">{renderOutline(outline)}</nav>}
+      <div ref={scroller} onWheel={() => { pendingResume.current = false; }} className={'max-h-[68vh] space-y-6 overflow-auto rounded bg-slate-950 p-3 ' + (dark ? '[&_canvas]:invert' : '')}>
+        {Array.from({ length: doc.numPages }, (_, i) => <PdfPage key={i} pdf={doc} number={i + 1} zoom={zoom} setError={setError} onVisible={remember} />)}
       </div>
     </>}
   </>;

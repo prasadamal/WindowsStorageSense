@@ -30,7 +30,7 @@ function Player({ info, file, open }) {
   const [external, setExternal] = useState(null);
   const [caption, setCaption] = useState('');
   const [range, setRange] = useState([]);
-  const [autoNext, setAutoNext] = useState(false);
+  const [autoNext, setAutoNext] = useState(() => localStorage.getItem('wss.media.autoNext') === 'true');
   const [resume] = useState(() => {
     try { return Number(localStorage.getItem('wss.media:' + file.path)) || 0; } catch { return 0; }
   });
@@ -132,6 +132,54 @@ function Player({ info, file, open }) {
       try { localStorage.setItem('wss.media:' + file.path, String(point)); } catch {}
     }
   };
+  async function saveFrame() {
+    try {
+      const el = player.current;
+      if (!el?.videoWidth) throw new Error('Wait until a video frame is ready.');
+      const canvas = document.createElement('canvas');
+      canvas.width = el.videoWidth;
+      canvas.height = el.videoHeight;
+      canvas.getContext('2d').drawImage(el, 0, 0);
+      const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!png) throw new Error('Could not capture the frame.');
+      const url = URL.createObjectURL(png);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = file.name.replace(/\.[^.]+$/, '') + '-frame-' + Math.floor(time) + 's.png';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) { setError(err); }
+  }
+  function frameStep(delta) {
+    autoplay.current = false;
+    player.current?.pause();
+    start(source.mode, time + delta / (info.video[0]?.fps || 25));
+  }
+  const mediaActions = useRef({});
+  mediaActions.current = {
+    play: () => player.current?.play().catch(setError),
+    pause: () => player.current?.pause(),
+    seekbackward: (d) => start(source.mode, time - (d.seekOffset || 10)),
+    seekforward: (d) => start(source.mode, time + (d.seekOffset || 10)),
+    seekto: (d) => start(source.mode, d.seekTime),
+    previoustrack: () => { if (previous) open(previous.path); },
+    nexttrack: () => { if (next) open(next.path); },
+  };
+  useEffect(() => {
+    const session = navigator.mediaSession;
+    if (!session || !window.MediaMetadata) return;
+    session.metadata = new MediaMetadata({ title: info.tags?.title || file.name, artist: info.tags?.artist || '' });
+    const actions = Object.keys(mediaActions.current);
+    for (const action of actions) {
+      try { session.setActionHandler(action, (detail) => mediaActions.current[action]?.(detail)); } catch {}
+    }
+    return () => {
+      session.metadata = null;
+      for (const action of actions) {
+        try { session.setActionHandler(action, null); } catch {}
+      }
+    };
+  }, [file.path]);
   const tag = video ? 'video' : 'audio';
   const Element = tag;
   const url = source.mode === 'direct' ? mediaUrl('/view/file', file.signed) :
@@ -143,7 +191,7 @@ function Player({ info, file, open }) {
       if (e.key === ' ') { e.preventDefault(); player.current.paused ? player.current.play().catch(setError) : player.current.pause(); }
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); start(source.mode, time + (e.key === 'ArrowRight' ? 5 : -5)); }
     }} tabIndex={0} aria-label="Media player. Space plays or pauses; arrows seek five seconds.">
-      <Element ref={player} key={source.revision} src={url} controls preload="metadata" className={video ? 'mx-auto max-h-[54vh] w-full' : 'mx-auto w-full'}
+      <Element ref={player} key={source.revision} src={url} crossOrigin="anonymous" controls preload="metadata" className={video ? 'mx-auto max-h-[54vh] w-full' : 'mx-auto w-full'}
         onPlay={() => { autoplay.current = true; }} onPause={(e) => { if (!e.currentTarget.ended && e.currentTarget.readyState > 0) autoplay.current = false; }}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
@@ -185,6 +233,7 @@ function Player({ info, file, open }) {
         {external && <option value="custom">{external.label}</option>}
       </Select>
       <Button onClick={loadSubtitle}>Load subtitles…</Button>
+      {video && <><Button onClick={() => frameStep(-1)}>Previous frame</Button><Button onClick={() => frameStep(1)}>Next frame</Button><Button onClick={saveFrame}>Save frame</Button></>}
       {video && <Button onClick={() => player.current.requestPictureInPicture().catch(setError)}>Picture in picture</Button>}
       <Button onClick={() => stage.current.requestFullscreen().catch(setError)}>Fullscreen</Button>
       <Button onClick={() => setRange(range.length === 0 ? [time] : range.length === 1 && time > range[0] ? [range[0], time] : [])}>
@@ -194,7 +243,7 @@ function Player({ info, file, open }) {
     <Panel>
       <Button disabled={!previous} onClick={() => open(previous.path)}>Previous file</Button>
       <Button disabled={!next} onClick={() => open(next.path)}>Next file</Button>
-      <label><input type="checkbox" checked={autoNext} onChange={(e) => setAutoNext(e.target.checked)} /> Auto-next</label>
+      <label><input type="checkbox" checked={autoNext} onChange={(e) => { setAutoNext(e.target.checked); localStorage.setItem('wss.media.autoNext', String(e.target.checked)); }} /> Auto-next</label>
       {!!info.chapters.length && <Select label="Jump to chapter" value="" onChange={(e) => { if (e.target.value !== '') start(source.mode, +e.target.value); }}>
         <option value="">Choose</option>{info.chapters.map((c, i) => <option key={i} value={c.start}>{c.title || timeLabel(c.start)}</option>)}
       </Select>}

@@ -21,6 +21,7 @@ export default function ViewerPage() {
   const [recent, setRecent] = useState(loadRecent);
   const [error, setError] = useState(null);
   const [creating, setCreating] = useState(false);
+  const [slideshow, setSlideshow] = useState(false);
   const path = choice?.key === key ? choice.path : state?.path;
   const { value: file, error: failed } = useData(async (signal) =>
     (await api.get('/view/info', { params: { p: path }, signal })).data, path);
@@ -39,6 +40,7 @@ export default function ViewerPage() {
     setChoice({ key, path });
   }
   async function pick() {
+    setSlideshow(false);
     try { open(await askForFile()); } catch (err) { setError(err); }
   }
   async function external() {
@@ -61,7 +63,7 @@ export default function ViewerPage() {
       <Button onClick={() => { setError(null); setCreating(true); }} disabled={!window.electron?.pickFile}>Create archive</Button>
       {file && !creating && <Button onClick={external}>Open in another app</Button>}
       {file && !creating && <Button onClick={() => window.electron?.showInFolder(file.path)}>Show in folder</Button>}
-      {(path || creating) && <Button onClick={() => { setChoice({ key, path: null }); setCreating(false); setError(null); }}>Back to recent files</Button>}
+      {(path || creating) && <Button onClick={() => { setChoice({ key, path: null }); setCreating(false); setSlideshow(false); setError(null); }}>Back to recent files</Button>}
     </Panel>
     {error && <Status error={error} />}
     {creating ? <ArchiveViewer key="create" createOnly /> : !path ? <>
@@ -75,7 +77,7 @@ export default function ViewerPage() {
     </> : failed ? <Status error={failed} /> : !file ? <Status>Opening file…</Status> :
       <Suspense fallback={<Status>Loading viewer…</Status>}>
         {(file.kind === 'audio' || file.kind === 'video') && <MediaViewer key={file.path} file={file} open={open} />}
-        {file.kind === 'image' && <ImageViewer key={file.path} file={file} open={open} />}
+        {file.kind === 'image' && <ImageViewer key={file.path} file={file} open={open} slideshow={slideshow} setSlideshow={setSlideshow} />}
         {file.kind === 'pdf' && <PdfViewer key={file.path} file={file} />}
         {file.kind === 'text' && <TextViewer key={file.path} file={file} />}
         {file.kind === 'archive' && <ArchiveViewer key={file.path} file={file} open={open} />}

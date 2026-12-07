@@ -1,12 +1,40 @@
 # What's left
 
-**Release candidate update:** The integrated viewer covers the core media,
-image, PDF, archive and text workflows, and Windows file-open integration is
-wired. The notes below document the original scope. Remaining polish includes
-media frame-step, screenshot and volume boost; image filmstrip and slideshow;
-PDF thumbnails and outline; and Markdown/CSV presentation. A Windows install
-smoke test, publisher name, app license, signing, auto-update, and publishing
-remain separate release gates. Cleanup still uses the Recycle Bin by default.
+## Release status
+
+The draft PR adds built-in audio/video, image, PDF, archive and text viewers,
+with File Explorer, drag-and-drop and Windows Open With integration. The
+current polish pass adds media keys, frame capture and step controls, an image
+filmstrip and slideshow, PDF outline and resume, and a CSV/TSV table preview.
+Windows CI runs backend tests before building; a new smoke step installs the
+actual NSIS artifact and checks that it starts with its bundled backend.
+
+**Not yet a public release:** advanced format and workflow tests on Windows;
+final name and app license; signing and SmartScreen; update strategy and
+winget. Recycle Bin and dry-run safeguards remain on.
+
+## What would make it stand out
+
+In order, after a verified installer:
+
+1. **A space recovery plan, not just a size chart.** Snapshot scans, compare
+   growth over time and show where space went. Group cleanup suggestions by
+   recoverability. Show the exact files and the space reclaimed now versus
+   space still in the Recycle Bin.
+2. **Find and act without waiting on a full rescan.** Build an opt-in local
+   index with fast incremental updates. Design for multiple drives, offline
+   drives and interrupted scans; support cancel/resume and measured progress.
+3. **One workspace for triage.** Quick-preview files in the file list, keep
+   folder navigation and search in sync, and offer previewable bulk actions
+   with a recoverable history.
+4. **Refine and extend the viewers.** Cover PDF thumbnails, media subtitle
+   timing and volume boost, rendered Markdown, Office/EPUB and comics.
+   Use generated fixture files and verify the promised format matrix on
+   Windows rather than claiming support from file extensions alone.
+
+## Original scope and history
+
+The notes below are the historical baseline, not current status.
 
 Status as of 4 December 2026, branch `claude/clever-archimedes-rhafm3` (not merged).
 
