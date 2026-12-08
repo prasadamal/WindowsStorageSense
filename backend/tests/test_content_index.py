@@ -70,16 +70,29 @@ def test_root_problem_refuses_system_appdata_and_broad_roots(fake_windows):
     assert rules.root_problem(str(fw.documents)) is None
 
 
-def test_default_folders_are_the_libraries(fake_windows):
+@pytest.fixture
+def no_registry(monkeypatch):
+    # The real PC's "User Shell Folders" registry key must not leak into tests.
+    monkeypatch.setattr(rules, "_shell_folders", lambda: {})
+
+
+def test_default_folders_are_the_libraries(fake_windows, no_registry):
     found = [Path(p).name for p in rules.default_folders()]
     assert found == ["Documents", "Desktop", "Downloads", "Pictures"]
 
 
-def test_default_folders_follow_onedrive(fake_windows, monkeypatch):
+def test_default_folders_follow_onedrive(fake_windows, monkeypatch, no_registry):
     od = fake_windows.home / "OneDrive"
     (od / "Documents").mkdir(parents=True)
     monkeypatch.setenv("OneDrive", str(od))
     assert rules.default_folders()[0] == str(od / "Documents")
+
+
+def test_default_folders_prefer_where_windows_says(fake_windows, monkeypatch):
+    moved = fake_windows.c / "D" / "MyDocs"
+    moved.mkdir(parents=True)
+    monkeypatch.setattr(rules, "_shell_folders", lambda: {"Documents": str(moved)})
+    assert rules.default_folders()[0] == str(moved)
 
 
 def test_indexer_skips_secrets_hidden_package_and_excluded(svc, fake_windows):

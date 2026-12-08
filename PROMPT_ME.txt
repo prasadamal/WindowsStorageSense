@@ -44,7 +44,7 @@ New feature: "Find by what's inside". Search files by contents and meaning, full
 - Model: multilingual-e5-small, 8-bit ONNX (MIT). Beat MiniLM in our English/Hindi/Malayalam test
   and covers Malayalam. Bundled at build time (pinned SHA-256): about +100 MB installer.
 - UI: Find page (Ctrl+Shift+F), chips, snippets, "matched by meaning", PDFs open at the page.
-- Tests: 271 backend (127 new) + 9 frontend. Bench: 10k files in 28 s words-only; ~13 files/s
+- Tests: 272 backend (128 new) + 9 frontend. Bench: 10k files in 28 s words-only; ~13 files/s
   with the meaning model.
 Decisions open: bundle model vs download once; OCR default (off); the app's new name.
 

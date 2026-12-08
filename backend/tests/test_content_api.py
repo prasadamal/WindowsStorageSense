@@ -15,6 +15,8 @@ def client(db, fake_windows, monkeypatch):
     monkeypatch.setenv("WSS_EMBEDDER", "stub")
     embedder.reset_cache()
     monkeypatch.setattr(cs_api, "_service", None)
+    from content_search import rules
+    monkeypatch.setattr(rules, "_shell_folders", lambda: {})  # not the CI machine's registry
     with TestClient(main.app, base_url="http://127.0.0.1:8765") as c:
         yield c
     if cs_api._service is not None:

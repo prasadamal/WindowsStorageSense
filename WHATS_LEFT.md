@@ -25,7 +25,7 @@ pausable low-priority background indexer, `/search/*` API); Find page
 (Ctrl+Shift+F) with chips, snippets, keyboard use and index panel; PDFs open
 at the matching page; File Explorer name search uses the index when it can;
 model bundled at build time (pinned SHA-256); `main.exe --self-check` run by
-the Windows smoke test; 127 new backend tests (271 in all), plus 6 new frontend tests.
+the Windows smoke test; 128 new backend tests (272 in all), plus 6 new frontend tests.
 
 **Only a real Windows PC can confirm:**
 - Windows OCR on photos and scans, and which OCR languages the PC has
