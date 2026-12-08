@@ -114,6 +114,37 @@ your files by that source (WhatsApp, Gmail, IRCTC, your bank, GitHub...). It
 only reads the note; it never changes it or the file. Files made on the PC or
 copied from a USB drive have no source.
 
+## Home and "Make room"
+
+The **Home** page is the new landing page. It shows a search box (it opens
+Find), where your space is (one bar by kind of file), a **Make room** list, your
+Smart Collections, and recently changed files.
+
+Make room merges everything the app can suggest into one list, and **each file
+is counted once** (a video that is both old and a duplicate is not counted
+twice). Every row says its rule in plain words:
+
+| Rule | A file is suggested when |
+|---|---|
+| Old installers | `.exe/.msi/.msix/.appx/.iso/.img` in Downloads or Desktop, over 2 weeks old |
+| Old screenshots | named like a screenshot (or in a Screenshots folder), over 3 months old |
+| Big old videos | video over 100 MB, not opened or changed in 6 months |
+| Forgotten downloads | in Downloads, not opened or changed in 3 months |
+| Duplicate copies | extra copies from the duplicate finder (one verified copy is always kept; reviewed on its own page) |
+| Temporary & cache files | from the Junk Cleaner (reviewed on its own page) |
+
+Safety rules: only files inside your own Desktop, Documents, Downloads,
+Pictures and Videos folders (also on OneDrive) can ever be suggested, never
+hidden, package or app folders. **Files in your Tax, IDs, Insurance, Medical,
+Money, Legal, Home, Education and Work collections, and any file with a PAN,
+Aadhaar or card number, are never suggested**, however old; the page says how
+many it left alone. Files that were already removed since the scan are not
+offered. Reviewing a rule lists the exact files with a tick box each; removal
+shows a preview, asks to confirm, and goes to the Recycle Bin.
+
+Windows does not always record when a file is opened, so "not opened or
+changed" uses the later of the two dates.
+
 ## Privacy and safety
 
 - **Local only.** Reading, indexing, the AI model and OCR all run on this PC.

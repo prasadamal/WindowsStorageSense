@@ -16,7 +16,8 @@ import { Search, X, ArrowRight, Clock, Zap } from 'lucide-react';
 // ---------------------------------------------------------------------------
 const ALL_ITEMS = [
   // Pages
-  { type: 'page', label: 'Dashboard',         to: '/dashboard',      keywords: 'overview home drives health' },
+  { type: 'page', label: 'Home',              to: '/home',           keywords: 'overview start make room free space clean up' },
+  { type: 'page', label: 'Health',            to: '/dashboard',      keywords: 'dashboard drives health score' },
   { type: 'page', label: 'Deep Analyzer',     to: '/analyzer',       keywords: 'largest files analyze extension age orphan tree' },
   { type: 'page', label: 'Find',              to: '/find',           keywords: 'find search inside content text meaning pdf document ocr ctrl+shift+f' },
   { type: 'page', label: 'File Explorer',     to: '/explorer',       keywords: 'browse files folders navigate' },

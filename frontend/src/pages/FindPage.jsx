@@ -7,7 +7,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Archive, Copy, ExternalLink, File, FileSearch, FileSpreadsheet, FileText, Film, FolderOpen,
   FolderPlus, Image, Mail, Music, Pause, Play, Presentation, RefreshCw, ScanText, Search,
@@ -215,8 +215,9 @@ function IndexPanel({ status, settings, onRefresh }) {
 
 export default function FindPage() {
   const navigate = useNavigate();
+  const { state: arrived } = useLocation();
   const { toast } = useToast();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(arrived?.q || '');
   const [ignore, setIgnore] = useState([]);
   const [response, setResponse] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -224,7 +225,7 @@ export default function FindPage() {
   const [cursor, setCursor] = useState(-1);
   const [status, setStatus] = useState(null);
   const [settings, setSettings] = useState(null);
-  const [collection, setCollection] = useState(null);
+  const [collection, setCollection] = useState(arrived?.collection || null);
   const [collections, setCollections] = useState(null);
   const inputRef = useRef(null);
   const seq = useRef(0);

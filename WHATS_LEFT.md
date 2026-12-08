@@ -52,6 +52,12 @@ in order: expiry/renewal reminders and a "Coming up" list; encrypted backup of
 collections; "Send to" and tray drop; a Vault with Windows Hello (needs a
 security review); weekly digest.
 
+**Home and Make room (10 Dec):** new Home page and a shared clean-up plan
+(`backend/cleanup_plan.py`, `home_api.py`). See docs/CONTENT_SEARCH.md. Still to
+do: thumbnails need a real PC check; "Unused apps" and "Old downloads by source"
+rules; wire the Health page's score to the same plan; per-rule "keep this
+forever" (never suggest again).
+
 **Next steps for this feature:** live file
 watcher (ReadDirectoryChangesW) instead of the 6-hour re-check; `sqlite-vec`
 for very large libraries; old .doc/.xls/.ppt text; "search inside this

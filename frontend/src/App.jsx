@@ -4,7 +4,7 @@ import {
   LayoutDashboard, HardDrive, Files, Copy, Trash2, Gamepad2,
   Download, FolderOpen, Settings, Rocket, RefreshCw, Shield,
   FolderSearch, Music, Share2, Search, Sparkles, Layers,
-  BarChart2, Activity, Keyboard, FileSearch,
+  BarChart2, Activity, Keyboard, FileSearch, Home,
 } from 'lucide-react';
 
 import useStore from './store';
@@ -33,6 +33,8 @@ import DeepAnalyzerPage from './pages/DeepAnalyzerPage';
 import ViewerPage from './pages/ViewerPage';
 import SystemMonitorPage from './pages/SystemMonitorPage';
 import FindPage from './pages/FindPage';
+import HomePage from './pages/HomePage';
+import CleanupReviewPage from './pages/CleanupReviewPage';
 
 // ---------------------------------------------------------------------------
 // Sidebar navigation structure — grouped sections
@@ -41,7 +43,8 @@ const NAV_SECTIONS = [
   {
     label: 'Overview',
     items: [
-      { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
+      { to: '/home',      icon: Home,            label: 'Home' },
+      { to: '/dashboard', icon: LayoutDashboard, label: 'Health' },
       { to: '/analyzer',  icon: BarChart2,       label: 'Deep Analyzer' },
       { to: '/system',    icon: Activity,        label: 'System Monitor' },
     ],
@@ -248,6 +251,8 @@ function AppInner() {
           </>
         ) : (
           <>
+            <Route path="/home"            element={wrap(<HomePage />)} />
+            <Route path="/make-room/:ruleId" element={wrap(<CleanupReviewPage />)} />
             <Route path="/dashboard"       element={wrap(<Dashboard />)} />
             <Route path="/analyzer"        element={wrap(<DeepAnalyzerPage />)} />
             <Route path="/system"          element={wrap(<SystemMonitorPage />)} />
@@ -267,7 +272,7 @@ function AppInner() {
             <Route path="/uninstaller"     element={wrap(<UninstallerPage />)} />
             <Route path="/games"           element={wrap(<GamesPage />)} />
             <Route path="/settings"        element={wrap(<SettingsPage />)} />
-            <Route path="*"                element={<Navigate to="/dashboard" replace />} />
+            <Route path="*"                element={<Navigate to="/home" replace />} />
           </>
         )}
       </Routes>

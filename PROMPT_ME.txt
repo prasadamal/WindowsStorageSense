@@ -47,6 +47,8 @@ New feature: "Find by what's inside". Search files by contents and meaning, full
 - UI: Find page (Ctrl+Shift+F), chips, snippets, "matched by meaning", PDFs open at the page.
 - Tests: 272 backend (128 new) + 9 frontend. Bench: 10k files in 28 s words-only; ~13 files/s
   with the meaning model.
+- Home page + shared "Make room" plan (each file counted once, rules in plain words; files in
+  Tax/IDs/Insurance etc. never suggested). Own design, ideas inspired by a Mac cleaner, nothing copied.
 Decisions open: bundle model vs download once; OCR default (off); the app's new name.
 
 THE ONLY ANGLE THAT CAN WORK
