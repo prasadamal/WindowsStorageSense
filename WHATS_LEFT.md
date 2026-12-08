@@ -58,6 +58,12 @@ do: thumbnails need a real PC check; "Unused apps" and "Old downloads by source"
 rules; wire the Health page's score to the same plan; per-rule "keep this
 forever" (never suggest again).
 
+**Coming up (11 Dec):** expiry/renewal dates found inside documents, your own
+reminders, a Coming up page and Home section, and a private daily notification.
+Needs a real PC: the Windows notification itself (appears from the tray?) and
+how often a wrong "expires" match shows up in real documents. Still to do: a
+Windows scheduled task so reminders can fire when the app is closed; snooze.
+
 **Next steps for this feature:** live file
 watcher (ReadDirectoryChangesW) instead of the 6-hour re-check; `sqlite-vec`
 for very large libraries; old .doc/.xls/.ppt text; "search inside this

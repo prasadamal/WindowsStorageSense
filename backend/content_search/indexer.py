@@ -20,6 +20,7 @@ saver is on. It only ever reads user files.
 from __future__ import annotations
 
 import ctypes
+from datetime import datetime, timezone
 import hashlib
 import logging
 import os
@@ -31,7 +32,7 @@ from typing import Optional
 
 from file_kinds import kind_of
 
-from . import chunking, collections as colls, embedder as emb_mod, extractors, ocr, rules
+from . import chunking, collections as colls, dates as dates_mod, embedder as emb_mod, extractors, ocr, rules
 from .query_parser import KIND_EXTS
 from .store import Store
 
@@ -395,18 +396,21 @@ class SearchService:
         self.state.update(phase="cleanup", current=None)
         self.state["removed"] = store.remove_unseen(run)
 
-    def _tag(self, file_id: int, name: str, text: str) -> None:
+    def _tag(self, file_id: int, name: str, text: str, more_text: str = "") -> None:
         tags = colls.classify_document(name, text)
         self.store.set_tags(file_id, tags.collections, tags.sensitive)
+        found = dates_mod.extract_dates((text + "\n" + more_text) if more_text else text)
+        self.store.set_dates(file_id, [(datetime.combine(f.day, datetime.min.time(), timezone.utc).timestamp(), f.label)
+                                       for f in found])
 
     def _retag_all(self) -> None:
         """Re-sort every file from its stored text (after the rules changed)."""
         store = self.store
         store.clear_tags()
         for row in store.conn.execute("SELECT id, name FROM files").fetchall():
-            texts = store.conn.execute("SELECT text FROM chunks WHERE file_id=? ORDER BY ord LIMIT 8",
-                                       (row["id"],)).fetchall()
-            self._tag(row["id"], row["name"], "\n".join(t[0] for t in texts))
+            texts = [t[0] for t in store.conn.execute(
+                "SELECT text FROM chunks WHERE file_id=? ORDER BY ord LIMIT 40", (row["id"],))]
+            self._tag(row["id"], row["name"], "\n".join(texts[:8]), "\n".join(texts[8:]))
         store.set_meta("tagger_version", colls.TAGGER_VERSION)
 
     def _index_one(self, path, size, mtime, run, full, max_bytes, ocr_fn, embedder, settings,
@@ -457,7 +461,8 @@ class SearchService:
             vectors = embedder.embed([p.text for p in passages], kind="passage")
         file_id = store.upsert_file(**common, hash=digest, status=result.status, note=result.note,
                                     chunks=len(passages), ocr=result.ocr_used, vectors=vectors, chunk_rows=passages)
-        self._tag(file_id, name, "\n".join(p.text for p in passages[:8]))
+        self._tag(file_id, name, "\n".join(p.text for p in passages[:8]),
+                  "\n".join(p.text for p in passages[8:40]))
         if result.status in ("error", "timeout"):
             self.state["failed"] += 1
         self.state["added" if row is None else "updated"] += 1

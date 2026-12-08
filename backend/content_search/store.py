@@ -148,6 +148,13 @@ class Store:
             PRIMARY KEY (file_id, tag, kind)
         );
         CREATE INDEX IF NOT EXISTS file_tags_tag ON file_tags(kind, tag);
+        CREATE TABLE IF NOT EXISTS file_dates (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            ts      REAL NOT NULL,          -- the date, as a timestamp at 00:00 UTC
+            label   TEXT NOT NULL,          -- 'Expires', 'Renewal due'... (never document text)
+            PRIMARY KEY (file_id, ts, label)
+        );
+        CREATE INDEX IF NOT EXISTS file_dates_ts ON file_dates(ts);
         CREATE TABLE IF NOT EXISTS vectors (
             chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
             file_id  INTEGER NOT NULL,
@@ -272,6 +279,24 @@ class Store:
             c.executemany("INSERT INTO file_tags VALUES (?,?,?,?)",
                           [(file_id, n, "collection", sc) for n, sc in collections]
                           + [(file_id, k, "sensitive", 0) for k in sensitive])
+
+    def set_dates(self, file_id: int, dates) -> None:
+        """Replace a file's found dates: [(timestamp, label)]."""
+        with self.write_lock:
+            self.conn.execute("DELETE FROM file_dates WHERE file_id=?", (file_id,))
+            self.conn.executemany("INSERT OR IGNORE INTO file_dates VALUES (?,?,?)",
+                                  [(file_id, ts, label) for ts, label in dates])
+
+    def dates_between(self, lo: float, hi: float) -> list[dict]:
+        """Document dates in [lo, hi] with their file and collections."""
+        rows = self.conn.execute(
+            """SELECT d.ts, d.label, f.id AS file_id, f.path, f.name,
+                      (SELECT group_concat(tag, '|') FROM file_tags t
+                       WHERE t.file_id = f.id AND t.kind='collection') AS collections
+               FROM file_dates d JOIN files f ON f.id = d.file_id
+               WHERE d.ts BETWEEN ? AND ? ORDER BY d.ts""", (lo, hi)).fetchall()
+        return [{**dict(r), "collections": (r["collections"] or "").split("|") if r["collections"] else []}
+                for r in rows]
 
     def collection_counts(self) -> dict[str, int]:
         return {r[0]: r[1] for r in self.conn.execute(

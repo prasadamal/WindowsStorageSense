@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-TAGGER_VERSION = 1
+TAGGER_VERSION = 2   # 2: also finds expiry / due dates
 MAX_TEXT_CHARS = 8000        # only the start of a document decides its group
 MIN_SCORE = 3.0
 MAX_COLLECTIONS = 3

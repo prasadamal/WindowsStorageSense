@@ -17,6 +17,8 @@ import { formatBytes } from '../utils';
 import { useToast } from '../components/Toast';
 import { Skeleton } from '../components/Skeleton';
 import { mediaUrl } from '../viewers/shared';
+import { ComingUpRow, useComingUp, useComingUpActions } from './ComingUpPage';
+import { Bell } from 'lucide-react';
 import { formatDate, formatSize } from '../find/findUtils.mjs';
 import { greeting, protectedNote, reviewRoute, sinceLabel, spaceSegments } from '../home/homeUtils.mjs';
 
@@ -157,6 +159,8 @@ export default function HomePage() {
   const review = (r) => navigate(reviewRoute(r));
   const openRecent = (f) => navigate('/view', { state: { path: f.path } });
 
+  const coming = useComingUp(90);
+  const comingActions = useComingUpActions(coming.reload);
   const sys = (data?.drives || [])[0];
   const search_ = data?.search;
 
@@ -191,6 +195,20 @@ export default function HomePage() {
         <section className="card text-sm text-slate-300">
           <p className="font-medium text-white">No scan yet</p>
           <p className="mt-1 text-slate-400">A scan lists what’s on your drives (it reads file names and sizes, not their contents) so we can show where space went and what you could clear.</p>
+        </section>
+      )}
+
+      {coming.data?.items?.length > 0 && (
+        <section className="card">
+          <div className="mb-1 flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-white"><Bell className="h-4 w-4 text-brand-400" /> Coming up
+              {coming.data.summary.needs_attention > 0 && <span className="rounded-full bg-rose-600/30 px-2 py-0.5 text-[11px] text-rose-200">{coming.data.summary.needs_attention} need attention</span>}
+            </h2>
+            <button type="button" className="text-xs text-brand-400 hover:underline" onClick={() => navigate('/coming-up')}>See all {coming.data.items.length}</button>
+          </div>
+          <ul className="-mx-3 divide-y divide-slate-700/40">
+            {coming.data.items.slice(0, 4).map((i) => <ComingUpRow key={i.id} item={i} onDone={comingActions.done} onOpen={comingActions.open} />)}
+          </ul>
         </section>
       )}
 

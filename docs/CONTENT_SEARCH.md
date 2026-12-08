@@ -145,6 +145,36 @@ shows a preview, asks to confirm, and goes to the Recycle Bin.
 Windows does not always record when a file is opened, so "not opened or
 changed" uses the later of the two dates.
 
+## Coming up: expiry and renewal reminders
+
+While reading a document, the app looks for a **date after a keyword** such as
+"valid till", "date of expiry", "renewal due", "premium due", "due date",
+"warranty valid till", "policy period" or "lease end". Dates are read the Indian
+way (day first: 05/04/2027 is 5 April); an impossible day/month falls back to
+month first, "12/27" after an expiry word means the end of December 2027, and
+two-digit years mean 20xx. Dates more than a year in the past, impossible dates
+and dates more than 15 years ahead are ignored. **Only the date and a short
+label ("Expires", "Premium due"...) are kept, never the text around them.**
+
+The **Coming up** page (and a section on Home) merges those dates with
+reminders you set yourself (the bell on any search result: tomorrow, in a week,
+in a month, in 3 months, or a date). Items are grouped Overdue / Today / This
+week / This month / Later. "I've dealt with this" hides one document date
+(for example after you renewed); "Done" finishes a reminder. A document date
+stays visible for 30 days after it passes; your own reminders stay until done.
+Missing files are skipped.
+
+Once a day, while the app is running (also minimised to the tray), one Windows
+notification says how many things need attention. **It never names a file**,
+because a lock screen is not private. It can be turned off on the Coming up
+page. Reminders and dismissed dates are stored in the app's main database, so
+**deleting the search index never loses a reminder**.
+
+Limits: only documents the app can read (not scans without OCR); a wrong
+keyword match is possible ("expires" in a terms-and-conditions paragraph), which
+is why every date can be dismissed; the app can't remind you while it isn't
+running at all (a Windows scheduled task is a possible later step).
+
 ## Privacy and safety
 
 - **Local only.** Reading, indexing, the AI model and OCR all run on this PC.

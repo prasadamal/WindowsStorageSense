@@ -16,6 +16,7 @@ import {
 import api from '../api';
 import { useToast } from '../components/Toast';
 import { Skeleton } from '../components/Skeleton';
+import RemindMenu from '../comingup/RemindMenu';
 import {
   EXAMPLES, formatDate, formatSize, moveCursor, opensInViewer, phaseLabel, progressPercent, shortFolder,
 } from '../find/findUtils.mjs';
@@ -82,6 +83,7 @@ function ResultRow({ r, active, onOpen, onReveal, onCopy, onHover }) {
           <button type="button" className="btn-ghost p-1.5" title="Copy path" onClick={onCopy}>
             <Copy className="w-4 h-4" />
           </button>
+          <RemindMenu path={r.path} name={r.name} />
         </div>
       </div>
     </li>

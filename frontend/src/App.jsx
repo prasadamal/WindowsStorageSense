@@ -4,7 +4,7 @@ import {
   LayoutDashboard, HardDrive, Files, Copy, Trash2, Gamepad2,
   Download, FolderOpen, Settings, Rocket, RefreshCw, Shield,
   FolderSearch, Music, Share2, Search, Sparkles, Layers,
-  BarChart2, Activity, Keyboard, FileSearch, Home,
+  BarChart2, Activity, Keyboard, FileSearch, Home, Bell,
 } from 'lucide-react';
 
 import useStore from './store';
@@ -35,6 +35,8 @@ import SystemMonitorPage from './pages/SystemMonitorPage';
 import FindPage from './pages/FindPage';
 import HomePage from './pages/HomePage';
 import CleanupReviewPage from './pages/CleanupReviewPage';
+import ComingUpPage from './pages/ComingUpPage';
+import useComingUpNotice from './comingup/useComingUpNotice';
 
 // ---------------------------------------------------------------------------
 // Sidebar navigation structure — grouped sections
@@ -44,6 +46,7 @@ const NAV_SECTIONS = [
     label: 'Overview',
     items: [
       { to: '/home',      icon: Home,            label: 'Home' },
+      { to: '/coming-up', icon: Bell,            label: 'Coming up' },
       { to: '/dashboard', icon: LayoutDashboard, label: 'Health' },
       { to: '/analyzer',  icon: BarChart2,       label: 'Deep Analyzer' },
       { to: '/system',    icon: Activity,        label: 'System Monitor' },
@@ -186,6 +189,7 @@ function AppInner() {
   const [checking, setChecking] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const navigate = useNavigate();
+  useComingUpNotice(!checking && onboardingComplete);
   useEffect(() => {
     const bridge = window.electron;
     if (checking || !onboardingComplete || !bridge?.onOpenViewer) return;
@@ -253,6 +257,7 @@ function AppInner() {
           <>
             <Route path="/home"            element={wrap(<HomePage />)} />
             <Route path="/make-room/:ruleId" element={wrap(<CleanupReviewPage />)} />
+            <Route path="/coming-up"       element={wrap(<ComingUpPage />)} />
             <Route path="/dashboard"       element={wrap(<Dashboard />)} />
             <Route path="/analyzer"        element={wrap(<DeepAnalyzerPage />)} />
             <Route path="/system"          element={wrap(<SystemMonitorPage />)} />

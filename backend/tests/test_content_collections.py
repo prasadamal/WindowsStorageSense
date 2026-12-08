@@ -80,7 +80,7 @@ def test_rules_change_retags_existing_index(svc, fake_windows, monkeypatch):  # 
     index(svc, [fake_windows.documents])
     assert svc.store.collection_counts().get("Bills & Receipts") == 1
     svc.store.clear_tags()
-    monkeypatch.setattr(c, "TAGGER_VERSION", 2)
+    monkeypatch.setattr(c, "TAGGER_VERSION", 99)
     index(svc)
     assert svc.store.collection_counts().get("Bills & Receipts") == 1
 

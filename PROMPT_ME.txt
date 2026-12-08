@@ -49,6 +49,8 @@ New feature: "Find by what's inside". Search files by contents and meaning, full
   with the meaning model.
 - Home page + shared "Make room" plan (each file counted once, rules in plain words; files in
   Tax/IDs/Insurance etc. never suggested). Own design, ideas inspired by a Mac cleaner, nothing copied.
+- Coming up: finds expiry/renewal/due dates inside documents + your own reminders (bell on results);
+  one private daily Windows notification that never names a file. Reminders survive deleting the index.
 Decisions open: bundle model vs download once; OCR default (off); the app's new name.
 
 THE ONLY ANGLE THAT CAN WORK

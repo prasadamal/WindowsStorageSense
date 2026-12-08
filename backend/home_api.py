@@ -171,3 +171,82 @@ async def home():
     except Exception:
         out["search"] = {"indexed_files": 0, "collections": [], "sensitive": {}}
     return out
+
+
+# ---------------------------------------------------------------------------
+# Coming up: reminders and document dates (see content_search/comingup.py)
+# ---------------------------------------------------------------------------
+
+from pydantic import BaseModel, Field  # noqa: E402
+
+from content_search import comingup as cu  # noqa: E402
+
+
+class ReminderRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    at: str = Field(..., description="YYYY-MM-DD")
+    note: Optional[str] = Field(None, max_length=200)
+
+
+class DismissRequest(BaseModel):
+    path: str
+    ts: float
+    label: str = Field(..., max_length=60)
+
+
+def _coming_up(days: int) -> list[dict]:
+    import content_search.api as cs
+    now = time.time()
+    store = cs.service().store
+    docs = store.dates_between(cu.start_of_day(now) - cu.OVERDUE_DOC_DAYS * cu.DAY, now + (days + 1) * cu.DAY)
+    conn = get_connection()
+    try:
+        return cu.build_coming_up(docs, cu.list_reminders(conn), cu.dismissed_dates(conn), now, days)
+    finally:
+        conn.close()
+
+
+@router.get("/coming-up")
+async def coming_up(days: int = 90):
+    days = max(7, min(days, 365))
+    items = await run_in_threadpool(_coming_up, days)
+    return {"items": items, "summary": cu.summary(items), "days": days}
+
+
+@router.post("/reminders")
+def add_reminder(req: ReminderRequest):
+    from datetime import datetime, timezone
+    if not os.path.isabs(req.path) or not os.path.isfile(req.path):
+        raise HTTPException(400, "That file was not found")
+    try:
+        at = datetime.strptime(req.at, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        raise HTTPException(400, "Use a date like 2027-03-31")
+    conn = get_connection()
+    try:
+        rid = cu.add_reminder(conn, req.path, os.path.basename(req.path), at, req.note)
+    finally:
+        conn.close()
+    return {"id": rid}
+
+
+@router.post("/reminders/{reminder_id}/done")
+def finish_reminder(reminder_id: int):
+    conn = get_connection()
+    try:
+        if not cu.finish_reminder(conn, reminder_id):
+            raise HTTPException(404, "Reminder not found")
+    finally:
+        conn.close()
+    return {"done": True}
+
+
+@router.post("/coming-up/dismiss")
+def dismiss(req: DismissRequest):
+    """Hide one document date ("I've renewed it"). The file itself is untouched."""
+    conn = get_connection()
+    try:
+        cu.dismiss_date(conn, req.path, req.ts, req.label)
+    finally:
+        conn.close()
+    return {"dismissed": True}
