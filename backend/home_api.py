@@ -122,16 +122,17 @@ def _overview(session_id: int) -> dict:
         sess = conn.execute("SELECT finished_at FROM scan_sessions WHERE id=?", (session_id,)).fetchone()
         home = user_home().replace("\\", "/").rstrip("/")
         like = home + "/%"
+        appdata_like = home + "/AppData/%"      # only this profile's own AppData is skipped
         recents = [dict(r) for r in conn.execute(
             """SELECT path, name, size_bytes, last_modified FROM files
                WHERE session_id=? AND is_symlink=0 AND replace(path, '\\', '/') LIKE ?
-                 AND replace(path, '\\', '/') NOT LIKE '%/AppData/%' AND last_modified IS NOT NULL
-               ORDER BY last_modified DESC LIMIT 6""", (session_id, like))]
+                 AND replace(path, '\\', '/') NOT LIKE ? AND last_modified IS NOT NULL
+               ORDER BY last_modified DESC LIMIT 6""", (session_id, like, appdata_like))]
         thumbs = [r[0] for r in conn.execute(
             """SELECT path FROM files WHERE session_id=? AND category='Images' AND is_symlink=0
                  AND extension IN ('.jpg','.jpeg','.png','.webp','.gif','.heic')
-                 AND replace(path, '\\', '/') LIKE ? AND replace(path, '\\', '/') NOT LIKE '%/AppData/%'
-               ORDER BY last_modified DESC LIMIT 3""", (session_id, like))]
+                 AND replace(path, '\\', '/') LIKE ? AND replace(path, '\\', '/') NOT LIKE ?
+               ORDER BY last_modified DESC LIMIT 3""", (session_id, like, appdata_like))]
     finally:
         conn.close()
     cats = {c["category"]: c for c in get_category_summary(session_id)}
