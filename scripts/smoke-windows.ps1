@@ -15,6 +15,18 @@ try {
     if ($result.ExitCode -ne 0) { throw "Installer returned $($result.ExitCode)" }
     $appExe = Join-Path $install 'WindowsStorageSense.exe'
     if (-not (Test-Path $appExe -PathType Leaf)) { throw 'The application was not installed' }
+    # Content search: the frozen backend must hold FTS5, PDFium and the meaning
+    # model (ONNX Runtime). Windows OCR depends on the runner's language packs,
+    # so it is reported, not required.
+    $checkJson = Join-Path $root 'self-check.json'
+    $backendExe = Join-Path $install 'resources\backend\main.exe'
+    $check = Start-Process -FilePath $backendExe -ArgumentList '--self-check', $checkJson -Wait -PassThru
+    if (Test-Path $checkJson) { Get-Content $checkJson | Out-Host }
+    if ($check.ExitCode -ne 0) { throw "Backend self-check failed ($($check.ExitCode))" }
+    $results = Get-Content $checkJson -Raw | ConvertFrom-Json
+    if ($results.meaning_model.model -ne 'multilingual-e5-small-int8') { throw 'Meaning model not loaded from the installed app' }
+    Write-Host ("Windows OCR available on this runner: " + $results.ocr.available)
+
     $app = Start-Process -FilePath $appExe -ArgumentList "--user-data-dir=$profile" -PassThru
     $deadline = (Get-Date).AddSeconds(70)
     do {

@@ -964,6 +964,8 @@ def api_invalidate_cache():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--background-scan", action="store_true")
+    parser.add_argument("--self-check", metavar="OUT_JSON",
+                        help="check the bundled search components, write JSON, exit")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
@@ -988,7 +990,11 @@ if __name__ == "__main__":
     )
     logger.info("Backend %s starting — log: %s", APP_VERSION, log_file)
 
-    if args.background_scan:
+    if args.self_check:
+        from content_search.selfcheck import run_self_check
+        results = run_self_check(args.self_check)
+        sys.exit(0 if all(r["ok"] for r in results.values()) else 1)
+    elif args.background_scan:
         # Called by Task Scheduler
         init_db()
         from scheduler import _run_background_scan

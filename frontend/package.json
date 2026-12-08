@@ -67,6 +67,13 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "../backend/models",
+        "to": "models",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "win": {
