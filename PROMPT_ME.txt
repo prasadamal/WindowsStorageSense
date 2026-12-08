@@ -42,7 +42,8 @@ New feature: "Find by what's inside". Search files by contents and meaning, full
   hybrid ranking, background indexer) and /search/* API behind the token. Read-only for user files;
   never indexes system/app folders or secret files.
 - Model: multilingual-e5-small, 8-bit ONNX (MIT). Beat MiniLM in our English/Hindi/Malayalam test
-  and covers Malayalam. Bundled at build time (pinned SHA-256): about +100 MB installer.
+  and covers Malayalam. Bundled at build time (pinned SHA-256): installer 240 -> 337 MB.
+- Windows CI green: tests, installer, and the installed app's self-check (model + Windows OCR work).
 - UI: Find page (Ctrl+Shift+F), chips, snippets, "matched by meaning", PDFs open at the page.
 - Tests: 272 backend (128 new) + 9 frontend. Bench: 10k files in 28 s words-only; ~13 files/s
   with the meaning model.

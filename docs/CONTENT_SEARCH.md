@@ -142,7 +142,9 @@ next run (and are hidden from results immediately).
 
 Run it yourself: `cd backend && python -m content_search.bench --files 5000`
 (add `--real` to use the model). Real Windows numbers depend on the disk and
-CPU; see "Windows checks" in `WHATS_LEFT.md`.
+CPU; see `WHATS_LEFT.md`. On Windows CI the installed app's self-check
+loaded the model in under a second and Windows OCR read a test image
+correctly.
 
 ## Background behaviour
 
@@ -168,9 +170,9 @@ CPU; see "Windows checks" in `WHATS_LEFT.md`.
 We use the 8-bit export that works the same on every x86 CPU (an
 alternative build tuned for newer Intel CPUs can lose accuracy on older ones).
 
-**Installer size:** the model adds about 135 MB on disk (about 80 MB inside
-the compressed installer); ONNX Runtime, PDFium and the tokenizer add about
-another 20-25 MB compressed. If that is too much, the alternative is
+**Installer size:** measured on Windows CI, the installer grew from 240 MB
+to 337 MB (**+98 MB**): about 80 MB for the model and the rest for ONNX
+Runtime, PDFium and the tokenizer. On disk the model takes 135 MB. If that is too much, the alternative is
 "download once on first use" (about 80 MB, from Hugging Face, hash-checked,
 only after the user agrees). That breaks the current "no outbound
 connections" promise for one optional download, so it is Amal's decision;

@@ -27,8 +27,16 @@ at the matching page; File Explorer name search uses the index when it can;
 model bundled at build time (pinned SHA-256); `main.exe --self-check` run by
 the Windows smoke test; 128 new backend tests (272 in all), plus 6 new frontend tests.
 
-**Only a real Windows PC can confirm:**
-- Windows OCR on photos and scans, and which OCR languages the PC has
+**Confirmed on Windows CI (run 47977939460, 8 Dec 2026):** all 272 backend
+tests pass on Windows (real model included); the installer builds; after a
+silent install the bundled backend's self-check passes: FTS5 keeps Hindi and
+Malayalam words whole (SQLite 3.45.1), PDF text is read, the model loads from
+`resources\models`, and Windows OCR works in the frozen app (read "Password
+2024" from a test image; the runner only has English OCR). Installer grew
+from 240 MB to 337 MB (+98 MB).
+
+**Still needs a real Windows PC:**
+- OCR on real photos and scans, and which OCR languages the PC has
   (probably not Hindi/Malayalam script).
 - Indexing speed and how quiet it feels on a typical laptop (HDD vs SSD,
   4-core CPU), and battery-saver auto-pause.
