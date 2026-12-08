@@ -457,3 +457,24 @@ def test_settings_roundtrip_and_style(client):
                                                                "style": "by_year"}).json()
     assert s["destination_folder"] == "Sorted" and s["layouts"]["photos"] == "year"
     assert client.get("/organiser/setup", headers=AUTH).json()["settings"]["destination_folder"] == "Sorted"
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("Screenshot 2025-02-01 101010.png", (2025, 2, 1)), ("IMG-20240312-WA0001.jpg", (2024, 3, 12)),
+    ("IMG_20230101_120000.jpg", (2023, 1, 1)), ("PXL_20240105_093000123.jpg", (2024, 1, 5)),
+    ("VID_20221231_235959.mp4", (2022, 12, 31)),
+])
+def test_dates_in_camera_file_names(name, expected):
+    t = time.localtime(classify.name_date(name))
+    assert (t.tm_year, t.tm_mon, t.tm_mday) == expected
+
+
+@pytest.mark.parametrize("name", ["invoice 20231399.pdf", "IMG_1234.jpg", "order-120240312.jpg", "2099-01-01.png", "notes.txt"])
+def test_no_date_in_name(name):
+    assert classify.name_date(name, now=time.time()) is None
+
+
+def test_walk_uses_the_date_in_a_screenshot_name(fake_windows):
+    write(fake_windows.pictures / "Screenshot 2021-06-30.png", "x")
+    items, _ = walk.collect([src(fake_windows, "Pictures")])
+    assert time.localtime(items[0]["date"]).tm_year == 2021

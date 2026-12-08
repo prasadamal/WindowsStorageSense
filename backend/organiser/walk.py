@@ -24,7 +24,7 @@ from typing import Iterable, Optional
 import safety
 from content_search.rules import is_secret_file, skip_dir_name
 
-from .classify import kind_of, never_touch, photo_taken
+from .classify import kind_of, name_date, never_touch, photo_taken
 
 LIBRARY_SOURCES = ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music")
 DEFAULT_ON = ("Documents", "Downloads", "Pictures", "Videos", "Music")
@@ -177,7 +177,11 @@ def collect(sources: list[dict], keep_folders_together: bool = True, use_photo_d
         except OSError:
             return
         kind = kind_of(e.name, os.path.dirname(e.path))
-        date = (photo_taken(e.path) if use_photo_date and kind == "photos" else None) or st.st_mtime
+        date = None
+        if kind in ("photos", "screenshots", "videos"):
+            # best first: when the camera says it was taken, then a date in the name, then the file date
+            date = (photo_taken(e.path) if use_photo_date and kind == "photos" else None) or name_date(e.name)
+        date = date or st.st_mtime
         items.append({"path": e.path, "name": e.name, "size": st.st_size, "mtime": st.st_mtime, "date": date,
                       "kind": kind, "source": src["name"], "source_root": src["path"], "rel": rel, "unit": False})
 

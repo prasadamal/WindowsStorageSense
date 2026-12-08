@@ -64,6 +64,14 @@ Needs a real PC: the Windows notification itself (appears from the tray?) and
 how often a wrong "expires" match shows up in real documents. Still to do: a
 Windows scheduled task so reminders can fire when the app is closed; snooze.
 
+**Organise my PC (12 Dec):** drive jobs, styles, layouts, switches, 12 rule
+ideas + custom rules, preview, verified moves, journal and Undo. See
+docs/ORGANISE.md. Needs a real PC: moving between real drives (speed, files in
+use), OneDrive folders, how the suggested drive jobs look on real machines.
+Later: change Windows' own Documents/Pictures location (Properties > Location);
+a "watch my Downloads" mode that files new downloads automatically; moving
+Steam libraries through Steam itself.
+
 **Next steps for this feature:** live file
 watcher (ReadDirectoryChangesW) instead of the 6-hour re-check; `sqlite-vec`
 for very large libraries; old .doc/.xls/.ppt text; "search inside this

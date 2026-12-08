@@ -4,7 +4,7 @@ import {
   LayoutDashboard, HardDrive, Files, Copy, Trash2, Gamepad2,
   Download, FolderOpen, Settings, Rocket, RefreshCw, Shield,
   FolderSearch, Music, Share2, Search, Sparkles, Layers,
-  BarChart2, Activity, Keyboard, FileSearch, Home, Bell,
+  BarChart2, Activity, Keyboard, FileSearch, Home, Bell, FolderTree,
 } from 'lucide-react';
 
 import useStore from './store';
@@ -36,6 +36,7 @@ import FindPage from './pages/FindPage';
 import HomePage from './pages/HomePage';
 import CleanupReviewPage from './pages/CleanupReviewPage';
 import ComingUpPage from './pages/ComingUpPage';
+import OrganisePage from './pages/OrganisePage';
 import useComingUpNotice from './comingup/useComingUpNotice';
 
 // ---------------------------------------------------------------------------
@@ -63,6 +64,7 @@ const NAV_SECTIONS = [
   {
     label: 'Organize',
     items: [
+      { to: '/organise',  icon: FolderTree, label: 'Organise my PC' },
       { to: '/optimizer', icon: Sparkles,  label: 'Smart Optimizer' },
       { to: '/media',     icon: Music,     label: 'Media Organizer' },
       { to: '/downloads', icon: Download,  label: 'Downloads' },
@@ -258,6 +260,7 @@ function AppInner() {
             <Route path="/home"            element={wrap(<HomePage />)} />
             <Route path="/make-room/:ruleId" element={wrap(<CleanupReviewPage />)} />
             <Route path="/coming-up"       element={wrap(<ComingUpPage />)} />
+            <Route path="/organise"        element={wrap(<OrganisePage />)} />
             <Route path="/dashboard"       element={wrap(<Dashboard />)} />
             <Route path="/analyzer"        element={wrap(<DeepAnalyzerPage />)} />
             <Route path="/system"          element={wrap(<SystemMonitorPage />)} />

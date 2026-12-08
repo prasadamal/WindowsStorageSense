@@ -54,6 +54,7 @@ On launch Electron generates a random per-launch API token, starts `resources/ba
 | 18 | **Toast Notifications** | Success/error/warning/info slide-in toasts |
 | 19 | **Error Boundary** | React crash boundary — shows "Try again" instead of white screen |
 | 20 | **Tray Icon** | Runs in the system tray; minimize-to-tray instead of quit |
+| 24 | **Organise my PC** | Give each drive a job (keep C lean, games on D, files on E), choose a style and rules (12 one-click ideas or your own), preview every change, then organise: photos by date taken, documents by what they are, folders kept together. Verified moves, journal, Undo. Games are moved with their own launcher, never file by file. See [docs/ORGANISE.md](docs/ORGANISE.md) |
 | 23 | **Coming up** | Finds "valid till / renewal due / warranty ends" dates inside your documents, adds your own reminders (🔔 on any search result), and tells you once a day when something needs attention. The notification never names a file |
 | 22 | **Home & Make room** | A start page: search box, where your space is, and one list of what you could clear (old installers, screenshots, big old videos, forgotten downloads, duplicates, junk), each file counted once, with the rule in plain words. Important files (tax, IDs, insurance...) are never suggested |
 | 21 | **Find by what's inside** | Search your files by their contents and meaning ("rent agreement my landlord sent last year"), in English, Hindi, Malayalam and more. PDFs, Office, emails, text; photos and scans with Windows OCR. Runs fully on this PC. Ctrl+Shift+F |
@@ -244,5 +245,9 @@ If you are on Windows 7/8 you may need to install [WMF 5.1](https://www.microsof
   AppData folders themselves can't be removed, and tidy-up features (empty
   folders, media organizer) never reach into AppData, ProgramData, hidden
   folders or package folders such as `node_modules`.
+- **Organise my PC.** Shows every change before doing anything. Moves never
+  overwrite; between drives each file is copied, verified byte for byte and
+  only then removed from its old place; every step is journaled and can be
+  undone. App, game, project and system folders are never moved.
 - **Uninstaller.** The uninstall command is always read from the registry by
   the backend; the UI cannot supply a command to run.

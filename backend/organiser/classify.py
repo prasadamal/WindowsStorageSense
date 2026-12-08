@@ -87,6 +87,23 @@ def photo_taken(path: str) -> Optional[float]:
     return dt.timestamp() if 1990 <= dt.year <= 2100 else None
 
 
+_NAME_DATE = re.compile(r"(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?!\d)")
+
+
+def name_date(name: str, now: Optional[float] = None) -> Optional[float]:
+    """Date written in a camera/phone/screenshot file name: 'Screenshot 2025-02-01',
+    'IMG-20240312-WA0001' (WhatsApp), 'IMG_20230101_120000', 'PXL_20240105_...'."""
+    m = _NAME_DATE.search(name)
+    if not m:
+        return None
+    try:
+        ts = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 12).timestamp()
+    except ValueError:
+        return None
+    limit = (now if now is not None else datetime.now().timestamp()) + 86400
+    return ts if ts <= limit else None
+
+
 def date_parts(ts: float) -> dict:
     d = datetime.fromtimestamp(ts)
     return {"year": f"{d.year}", "month": f"{d.month:02d}", "month_name": MONTHS[d.month - 1]}
