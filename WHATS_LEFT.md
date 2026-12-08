@@ -45,6 +45,13 @@ from 240 MB to 337 MB (+98 MB).
 - A real 5-10k document library: result quality for Amal's own Malayalam
   and Hindi documents.
 
+**Added after Forward review (9 Dec):** Smart Collections (documents sorted
+into 14 everyday groups without moving files; sensitive-number kinds noted),
+and "Where did my files come from?" on the Downloads page. The rest of the plan,
+in order: expiry/renewal reminders and a "Coming up" list; encrypted backup of
+collections; "Send to" and tray drop; a Vault with Windows Hello (needs a
+security review); weekly digest.
+
 **Next steps for this feature:** live file
 watcher (ReadDirectoryChangesW) instead of the 6-hour re-check; `sqlite-vec`
 for very large libraries; old .doc/.xls/.ppt text; "search inside this

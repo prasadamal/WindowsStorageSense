@@ -65,6 +65,12 @@ function ResultRow({ r, active, onOpen, onReveal, onCopy, onHover }) {
           </p>
           <Snippet parts={r.snippet} />
           <p className="mt-1 text-[11px] text-slate-500">{r.why}</p>
+          {r.collections?.length > 0 && (
+            <p className="mt-1 flex flex-wrap gap-1">
+              {r.collections.map((c) => <span key={c} className="rounded bg-slate-700/60 px-1.5 py-0.5 text-[10px] text-slate-300">{c}</span>)}
+              {r.sensitive?.length > 0 && <span className="rounded bg-amber-900/40 px-1.5 py-0.5 text-[10px] text-amber-200">contains sensitive numbers</span>}
+            </p>
+          )}
         </div>
         <div className={`flex flex-shrink-0 gap-1 ${active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
           <button type="button" className="btn-ghost p-1.5" title={opensInViewer(r.ext) ? 'Open in viewer (Enter)' : 'Open (Enter)'} onClick={onOpen}>
@@ -218,14 +224,18 @@ export default function FindPage() {
   const [cursor, setCursor] = useState(-1);
   const [status, setStatus] = useState(null);
   const [settings, setSettings] = useState(null);
+  const [collection, setCollection] = useState(null);
+  const [collections, setCollections] = useState(null);
   const inputRef = useRef(null);
   const seq = useRef(0);
 
   const refresh = useCallback(async () => {
     try {
-      const [st, se] = await Promise.all([api.get('/search/index/status'), api.get('/search/settings')]);
+      const [st, se, co] = await Promise.all([api.get('/search/index/status'), api.get('/search/settings'),
+        api.get('/search/collections')]);
       setStatus(st.data);
       setSettings(se.data);
+      setCollections(co.data);
     } catch (err) {
       setError(err);
     }
@@ -237,13 +247,13 @@ export default function FindPage() {
     return () => clearInterval(t);
   }, [refresh, status?.running]);
 
-  const search = useCallback(async (text, ignored) => {
+  const search = useCallback(async (text, ignored, coll) => {
     const run = ++seq.current;
-    if (!text.trim()) { setResponse(null); setLoading(false); return; }
+    if (!text.trim() && !coll) { setResponse(null); setLoading(false); return; }
     setLoading(true);
     setError(null);
     try {
-      const { data } = await api.post('/search/query', { query: text, ignore: ignored });
+      const { data } = await api.post('/search/query', { query: text, ignore: ignored, collection: coll || null });
       if (run === seq.current) { setResponse(data); setCursor(data.results.length ? 0 : -1); }
     } catch (err) {
       if (run === seq.current) setError(err);
@@ -254,9 +264,9 @@ export default function FindPage() {
 
   // Search as you type (short pause first).
   useEffect(() => {
-    const t = setTimeout(() => search(query, ignore), 300);
+    const t = setTimeout(() => search(query, ignore, collection), 300);
     return () => clearTimeout(t);
-  }, [query, ignore, search]);
+  }, [query, ignore, collection, search]);
 
   const results = response?.results || [];
 
@@ -275,8 +285,8 @@ export default function FindPage() {
     else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor((c) => moveCursor(c, -1, results.length)); }
     else if (e.key === 'Enter') {
       e.preventDefault();
-      if (results[cursor]) open(results[cursor]); else search(query, ignore);
-    } else if (e.key === 'Escape') { setQuery(''); setIgnore([]); }
+      if (results[cursor]) open(results[cursor]); else search(query, ignore, collection);
+    } else if (e.key === 'Escape') { setQuery(''); setIgnore([]); setCollection(null); }
   };
 
   const typed = (text) => { setQuery(text); setIgnore([]); };
@@ -301,9 +311,16 @@ export default function FindPage() {
             <kbd className="hidden text-[10px] text-slate-500 sm:block">Ctrl+Shift+F</kbd>
           </div>
 
-          {chips.length > 0 && (
+          {(chips.length > 0 || collection) && (
             <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Understood filters">
               <span className="text-xs text-slate-500">Filters:</span>
+              {collection && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-brand-600/50 bg-brand-600/15 px-2.5 py-0.5 text-xs text-brand-100">
+                  Collection: {collection}
+                  <button type="button" aria-label={'Remove collection ' + collection} className="text-brand-300 hover:text-white"
+                    onClick={() => setCollection(null)}><X className="w-3 h-3" /></button>
+                </span>
+              )}
               {chips.map((c) => (
                 <span key={c.key} className="inline-flex items-center gap-1 rounded-full border border-slate-600 bg-slate-800 px-2.5 py-0.5 text-xs text-slate-200">
                   {c.label}
@@ -317,7 +334,34 @@ export default function FindPage() {
           <div className="mt-4">
             {error && <div role="alert" className="rounded-lg border border-rose-800 p-3 text-sm text-rose-200">{error.message}</div>}
 
-            {!query && !error && (
+            {!query && !collection && !error && !neverIndexed && collections?.indexed_files > 0 && (
+              <div className="mb-5">
+                <p className="mb-2 text-xs text-slate-500">Sorted for you (files stay where they are):</p>
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                  {collections.collections.filter((c) => c.count > 0).map((c) => (
+                    <button key={c.name} type="button" onClick={() => setCollection(c.name)} title={c.description}
+                      className="flex items-center gap-3 rounded-xl border border-slate-700/50 bg-slate-800/40 px-3 py-2.5 text-left hover:border-brand-600/50 hover:bg-slate-800/80">
+                      <span className="text-xl" aria-hidden="true">{c.emoji}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-slate-100">{c.name}</span>
+                        <span className="block text-[11px] text-slate-500">{c.count} file{c.count === 1 ? '' : 's'}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {collections.sensitive.length > 0 && (
+                  <p className="mt-3 flex items-start gap-2 rounded-lg border border-amber-700/40 bg-amber-900/10 p-2.5 text-xs text-amber-200">
+                    <ShieldCheck className="mt-0.5 w-3.5 h-3.5 flex-shrink-0" />
+                    <span>
+                      Some files contain sensitive numbers ({collections.sensitive.map((x) => `${x.count} with ${x.label}s`).join(', ')}).
+                      Keep them somewhere private, and avoid sharing them by accident. (Only the kind of number is noted, never the number.)
+                    </span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {!query && !collection && !error && (
               neverIndexed ? (
                 <div className="card text-sm text-slate-300">
                   <p className="font-medium text-white">Get started</p>
@@ -339,13 +383,13 @@ export default function FindPage() {
               )
             )}
 
-            {query && loading && !response && (
+            {(query || collection) && loading && !response && (
               <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 w-full rounded-xl" />)}</div>
             )}
 
-            {query && response && !results.length && !loading && (
+            {(query || collection) && response && !results.length && !loading && (
               <div className="card text-sm text-slate-400">
-                <p className="text-slate-200">Nothing found for “{query}”.</p>
+                <p className="text-slate-200">Nothing found{query ? <> for “{query}”</> : <> in {collection}</>}.</p>
                 <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs">
                   {chips.length > 0 && (response.without_filters
                     ? <li className="text-slate-200">{response.without_filters} file{response.without_filters === 1 ? '' : 's'} match without the filters.{' '}

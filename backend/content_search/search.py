@@ -137,8 +137,11 @@ VECTORS = VectorCache()
 # The query
 # ---------------------------------------------------------------------------
 
-def _filter_sql(q: ParsedQuery) -> tuple[str, list]:
+def _filter_sql(q: ParsedQuery, collection: Optional[str] = None) -> tuple[str, list]:
     where, args = [], []
+    if collection:
+        where.append("f.id IN (SELECT file_id FROM file_tags WHERE kind='collection' AND tag=?)")
+        args.append(collection)
     if q.exts:
         where.append(f"f.ext IN ({','.join('?' * len(q.exts))})")
         args += q.exts
@@ -163,12 +166,12 @@ def _filter_sql(q: ParsedQuery) -> tuple[str, list]:
 
 
 def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
-              now: Optional[datetime] = None, mode: str = "hybrid") -> dict:
+              now: Optional[datetime] = None, mode: str = "hybrid", collection: Optional[str] = None) -> dict:
     t0 = time.perf_counter()
     store = service.store
     settings = service.settings()
     q = parse(query, now=now, ignore=ignore, extra_folders=settings["folders"])
-    filt, fargs = _filter_sql(q)
+    filt, fargs = _filter_sql(q, collection)
     conn = store.conn
 
     keyword: list[Hit] = []
@@ -191,7 +194,7 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
         rows = conn.execute(f"""SELECT f.id FROM files f WHERE ({like}) AND {filt}
                                 ORDER BY f.mtime DESC LIMIT 400""", largs + fargs).fetchall()
         names = [Hit(r[0]) for r in rows]
-    elif q.has_filters:
+    elif q.has_filters or collection:
         order = "f.size DESC" if (q.min_size or q.max_size) else "f.mtime DESC"
         rows = conn.execute(f"SELECT f.id FROM files f WHERE {filt} ORDER BY {order} LIMIT ?",
                             fargs + [limit]).fetchall()
@@ -208,7 +211,7 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
             step = 65536
             for s in range(0, len(chunk_ids), step):
                 scores[s:s + step] = matrix[s:s + step].astype(np.float32) @ qv
-            if q.has_filters:
+            if q.has_filters or collection:
                 allowed = np.fromiter((r[0] for r in conn.execute(f"SELECT f.id FROM files f WHERE {filt}", fargs)),
                                       dtype=np.int64)
                 scores[~np.isin(file_ids, allowed)] = -1.0
@@ -230,6 +233,11 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
     ranked = fuse(keyword, meaning, names, info, q.terms, now=(now or datetime.now()).timestamp(),
                   limit=limit * 2)
 
+    tags_of: dict[int, dict[str, list]] = {}
+    for row in conn.execute(f"SELECT file_id, tag, kind FROM file_tags WHERE file_id IN "
+                            f"({','.join('?' * len(info))})", list(info)) if info else []:
+        tags_of.setdefault(row[0], {}).setdefault(row[2], []).append(row[1])
+
     results = []
     for r in ranked:
         f = info.get(r.file_id)
@@ -248,6 +256,8 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
             "snippet": snippet, "score": round(r.score, 5), "matched_by": r.matched_by,
             "why": why_text(r.matched_by, list(dict.fromkeys(words))),
             "status": f["status"], "note": f["note"],
+            "collections": tags_of.get(f["id"], {}).get("collection", []),
+            "sensitive": tags_of.get(f["id"], {}).get("sensitive", []),
         })
         if len(results) >= limit:
             break
@@ -255,11 +265,12 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
     # Nothing passed the filters: say whether removing them would help.
     without_filters = None
     if not results and q.chips:
-        relaxed = run_query(service, query, ignore=[c["key"] for c in q.chips], limit=limit, now=now, mode=mode)
+        relaxed = run_query(service, query, ignore=[c["key"] for c in q.chips], limit=limit, now=now, mode=mode,
+                            collection=collection)
         without_filters = len(relaxed["results"])
 
     return {
-        "query": q.to_dict(), "results": results, "without_filters": without_filters, "took_ms": round((time.perf_counter() - t0) * 1000, 1),
+        "query": q.to_dict(), "collection": collection, "results": results, "without_filters": without_filters, "took_ms": round((time.perf_counter() - t0) * 1000, 1),
         "meaning_used": embedder is not None and bool(meaning), "meaning_note": meaning_note,
         "indexed_files": store.stats()["files"],
     }

@@ -89,6 +89,31 @@ next run (and are hidden from results immediately).
 - **Common other wordings** (e.g. payslip ↔ salary slip, rent agreement ↔
   lease, CV ↔ resume, Aadhaar ↔ Aadhar) are searched too.
 
+## Smart Collections (files sorted without moving them)
+
+After reading a file, the app files it into everyday groups: Bills &
+Receipts, Tax, IDs & Certificates, Money & Bank, Insurance, Travel, Medical,
+Education, Work & Career, Home & Property, Warranty & Manuals, Vehicle, Legal
+& Government, Screenshots & Photos. A file can be in up to three groups. The
+rules are plain word lists and ID formats (GSTIN, IFSC, PNR...) in
+`backend/content_search/collections.py`: nothing is sent anywhere and no model
+is used. **Files are never moved or renamed**; a collection is just a saved
+view. On the Find page, click a collection to list its files (and search inside
+it).
+
+The app also notices *kinds* of sensitive numbers (PAN; Aadhaar, checked with
+its built-in check digit; payment cards, checked with the Luhn test) and shows
+a gentle note. **Only the kind is stored, never the number.** This is the first
+step towards a private Vault (see WHATS_LEFT.md).
+
+## Where did this file come from? (Windows)
+
+When a browser or chat app saves a file, Windows attaches a hidden note
+(`Zone.Identifier`) with the download page. The **Downloads** page can group
+your files by that source (WhatsApp, Gmail, IRCTC, your bank, GitHub...). It
+only reads the note; it never changes it or the file. Files made on the PC or
+copied from a USB drive have no source.
+
 ## Privacy and safety
 
 - **Local only.** Reading, indexing, the AI model and OCR all run on this PC.

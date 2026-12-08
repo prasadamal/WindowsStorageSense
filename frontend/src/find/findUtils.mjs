@@ -66,6 +66,7 @@ export function phaseLabel(status) {
     scanning: 'Looking through your folders',
     reading: 'Reading files',
     meaning: 'Learning what files are about',
+    sorting: 'Sorting into collections',
     cleanup: 'Tidying up',
   }[status.phase] || 'Working';
 }

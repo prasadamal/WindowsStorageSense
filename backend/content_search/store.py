@@ -140,6 +140,14 @@ class Store:
         CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
             INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
         END;
+        CREATE TABLE IF NOT EXISTS file_tags (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            tag     TEXT NOT NULL,
+            kind    TEXT NOT NULL,          -- 'collection' | 'sensitive'
+            score   REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY (file_id, tag, kind)
+        );
+        CREATE INDEX IF NOT EXISTS file_tags_tag ON file_tags(kind, tag);
         CREATE TABLE IF NOT EXISTS vectors (
             chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
             file_id  INTEGER NOT NULL,
@@ -253,6 +261,29 @@ class Store:
                           [(cid, file_id, vectors[i].astype(np.float16).tobytes()) for i, cid in enumerate(chunk_ids)])
             c.execute("UPDATE files SET embedded=1 WHERE id=?", (file_id,))
             c.commit()
+
+    # -- smart collections -------------------------------------------------
+
+    def set_tags(self, file_id: int, collections, sensitive) -> None:
+        """Replace a file's collection and sensitive-kind tags (kinds only, never the numbers)."""
+        with self.write_lock:
+            c = self.conn
+            c.execute("DELETE FROM file_tags WHERE file_id=?", (file_id,))
+            c.executemany("INSERT INTO file_tags VALUES (?,?,?,?)",
+                          [(file_id, n, "collection", sc) for n, sc in collections]
+                          + [(file_id, k, "sensitive", 0) for k in sensitive])
+
+    def collection_counts(self) -> dict[str, int]:
+        return {r[0]: r[1] for r in self.conn.execute(
+            "SELECT tag, COUNT(*) FROM file_tags WHERE kind='collection' GROUP BY tag")}
+
+    def sensitive_counts(self) -> dict[str, int]:
+        return {r[0]: r[1] for r in self.conn.execute(
+            "SELECT tag, COUNT(*) FROM file_tags WHERE kind='sensitive' GROUP BY tag")}
+
+    def clear_tags(self) -> None:
+        with self.write_lock:
+            self.conn.execute("DELETE FROM file_tags")
 
     # -- stats -------------------------------------------------------------
 

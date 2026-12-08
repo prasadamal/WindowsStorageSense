@@ -31,7 +31,7 @@ from typing import Optional
 
 from file_kinds import kind_of
 
-from . import chunking, embedder as emb_mod, extractors, ocr, rules
+from . import chunking, collections as colls, embedder as emb_mod, extractors, ocr, rules
 from .query_parser import KIND_EXTS
 from .store import Store
 
@@ -386,9 +386,28 @@ class SearchService:
                     vecs = embedder.embed([r["text"] for r in rows], kind="passage")
                     store.add_vectors(fid, [r["id"] for r in rows], vecs)
 
+        # 3b. smart collections, when the sorting rules are newer than the stored tags
+        if store.get_meta("tagger_version") != colls.TAGGER_VERSION:
+            self.state.update(phase="sorting", current=None)
+            self._retag_all()
+
         # 4. cleanup
         self.state.update(phase="cleanup", current=None)
         self.state["removed"] = store.remove_unseen(run)
+
+    def _tag(self, file_id: int, name: str, text: str) -> None:
+        tags = colls.classify_document(name, text)
+        self.store.set_tags(file_id, tags.collections, tags.sensitive)
+
+    def _retag_all(self) -> None:
+        """Re-sort every file from its stored text (after the rules changed)."""
+        store = self.store
+        store.clear_tags()
+        for row in store.conn.execute("SELECT id, name FROM files").fetchall():
+            texts = store.conn.execute("SELECT text FROM chunks WHERE file_id=? ORDER BY ord LIMIT 8",
+                                       (row["id"],)).fetchall()
+            self._tag(row["id"], row["name"], "\n".join(t[0] for t in texts))
+        store.set_meta("tagger_version", colls.TAGGER_VERSION)
 
     def _index_one(self, path, size, mtime, run, full, max_bytes, ocr_fn, embedder, settings,
                    cloud_only: bool = False) -> None:
@@ -410,14 +429,16 @@ class SearchService:
                       size=size, mtime=mtime, run=run)
         if cloud_only and readable:
             # Reading it would make OneDrive download it: list it by name only.
-            store.upsert_file(**common, hash=None, status="cloud_only", chunks=0, ocr=False,
-                              note="online-only file: not downloaded, found by name only")
+            fid = store.upsert_file(**common, hash=None, status="cloud_only", chunks=0, ocr=False,
+                                    note="online-only file: not downloaded, found by name only")
+            self._tag(fid, name, "")
             self.state["added" if row is None else "updated"] += 1
             return
         if not readable or size > max_bytes:
-            store.upsert_file(**common, hash=None, status="too_big" if readable else "name_only",
-                              note=f"larger than {settings['max_file_mb']} MB" if readable else "",
-                              chunks=0, ocr=False)
+            fid = store.upsert_file(**common, hash=None, status="too_big" if readable else "name_only",
+                                    note=f"larger than {settings['max_file_mb']} MB" if readable else "",
+                                    chunks=0, ocr=False)
+            self._tag(fid, name, "")
             self.state["added" if row is None else "updated"] += 1
             return
 
@@ -434,8 +455,9 @@ class SearchService:
         vectors = None
         if embedder is not None and passages:
             vectors = embedder.embed([p.text for p in passages], kind="passage")
-        store.upsert_file(**common, hash=digest, status=result.status, note=result.note,
-                          chunks=len(passages), ocr=result.ocr_used, vectors=vectors, chunk_rows=passages)
+        file_id = store.upsert_file(**common, hash=digest, status=result.status, note=result.note,
+                                    chunks=len(passages), ocr=result.ocr_used, vectors=vectors, chunk_rows=passages)
+        self._tag(file_id, name, "\n".join(p.text for p in passages[:8]))
         if result.status in ("error", "timeout"):
             self.state["failed"] += 1
         self.state["added" if row is None else "updated"] += 1

@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import embedder as emb_mod
+from . import collections as colls, embedder as emb_mod, provenance
 from .indexer import SearchService
 from .search import fast_name_search, run_query
 from .store import fts5_available
@@ -88,6 +88,7 @@ class QueryRequest(BaseModel):
     ignore: list[str] = Field(default_factory=list)   # chip keys the user removed
     limit: int = Field(30, ge=1, le=200)
     mode: str = Field("hybrid", pattern="^(hybrid|words|meaning)$")
+    collection: Optional[str] = Field(None, max_length=60)   # restrict to one Smart Collection
 
 
 class StartRequest(BaseModel):
@@ -171,6 +172,34 @@ def index_delete():
 
 @router.post("/query")
 async def query(req: QueryRequest):
-    if not req.query.strip():
+    if req.collection and not colls.known(req.collection):
+        raise HTTPException(400, "Unknown collection")
+    if not req.query.strip() and not req.collection:
         raise HTTPException(400, "Type something to search for")
-    return await run_in_threadpool(run_query, service(), req.query, req.ignore, req.limit, None, req.mode)
+    return await run_in_threadpool(run_query, service(), req.query, req.ignore, req.limit, None, req.mode,
+                                   req.collection)
+
+
+@router.get("/sources")
+async def get_sources(limit: int = 5000):
+    """Files in the searched folders grouped by where they were downloaded from (Windows only)."""
+    store = service().store
+    rows = store.conn.execute("SELECT path, name, size, mtime FROM files ORDER BY mtime DESC LIMIT ?",
+                              (max(1, min(limit, 20000)),)).fetchall()
+    files = [dict(r) for r in rows]
+    result = await run_in_threadpool(provenance.group_by_source, files)
+    result["supported"] = provenance.os.name == "nt"
+    return result
+
+
+@router.get("/collections")
+def get_collections():
+    """Smart Collections with how many files are in each, plus counts of sensitive kinds."""
+    store = service().store
+    counts = store.collection_counts()
+    out = [{**c, "count": counts.get(c["name"], 0)} for c in colls.collection_info()]
+    sens = store.sensitive_counts()
+    return {"collections": out,
+            "sensitive": [{"kind": k, "label": colls.SENSITIVE_LABELS[k], "count": n}
+                          for k, n in sens.items() if k in colls.SENSITIVE_LABELS],
+            "indexed_files": store.stats()["files"]}

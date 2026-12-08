@@ -3,6 +3,7 @@ import { Download, RefreshCw, Trash2, FolderOpen } from 'lucide-react';
 import api from '../api';
 import { formatBytes, formatRelativeDate, CATEGORY_ICONS, reportDeleteResult } from '../utils';
 import { useToast } from '../components/Toast';
+import SourcesPanel from '../find/SourcesPanel';
 
 export default function DownloadsPage() {
   const { toast } = useToast();
@@ -160,6 +161,7 @@ export default function DownloadsPage() {
           </div>
         )}
       </div>
+      <SourcesPanel />
     </div>
   );
 }
