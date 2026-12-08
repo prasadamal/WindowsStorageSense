@@ -60,6 +60,7 @@ from viewer_api import router as viewer_router
 from archive_api import router as archive_router
 import content_search.api as content_search
 from home_api import router as home_router
+from organiser.api import router as organiser_router
 
 APP_VERSION = "3.1.0"
 logger = logging.getLogger("storageSense")
@@ -154,6 +155,7 @@ app.include_router(viewer_router)
 app.include_router(archive_router)
 app.include_router(content_search.router)
 app.include_router(home_router)
+app.include_router(organiser_router)
 
 
 # ---------------------------------------------------------------------------

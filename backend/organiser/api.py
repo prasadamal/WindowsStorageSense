@@ -1,0 +1,250 @@
+"""Routes for "Organise my PC" under /organiser/*. All behind the API token."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
+
+import database
+import safety
+from scanner import list_drives
+
+from . import executor, planner, settings as cfg, walk
+
+router = APIRouter(prefix="/organiser")
+SETTINGS_KEY = "organiser_settings"
+PLAN_TTL = 3600
+
+_plans: dict[str, dict] = {}
+_plans_lock = threading.Lock()
+_runner: Optional[executor.Runner] = None
+
+
+def runner() -> executor.Runner:
+    global _runner
+    if _runner is None:
+        _runner = executor.Runner(database.get_connection)
+    return _runner
+
+
+def _games() -> list[dict]:
+    try:
+        from game_library import get_games_from_db
+        return get_games_from_db()
+    except Exception:
+        return []
+
+
+def _drives(roles: dict) -> list[dict]:
+    out = []
+    for d in list_drives():
+        root = d["path"]
+        out.append({"root": root, "label": d.get("label") or root, "free": d.get("free_bytes") or 0,
+                    "total": d.get("total_bytes") or 0, "drive_type": d.get("drive_type"),
+                    "role": roles.get(root, "untouched")})
+    return out
+
+
+def _stored() -> dict:
+    try:
+        return json.loads(database.get_setting(SETTINGS_KEY, "") or "{}")
+    except ValueError:
+        return {}
+
+
+def _system_root() -> str:
+    sd = os.environ.get("SystemDrive")
+    if sd:
+        return sd.rstrip("\\") + "\\"
+    home = safety.user_home()
+    drive, _ = os.path.splitdrive(home)
+    return (drive + "\\") if drive else "/"
+
+
+def _sources(settings: dict) -> list[dict]:
+    try:
+        from content_search.rules import _shell_folders
+        shell = _shell_folders()
+    except Exception:
+        shell = {}
+    found = walk.source_folders(safety.user_home(), os.environ.get("OneDrive"), shell)
+    chosen = settings.get("sources")
+    for s in found:
+        s["on"] = s["default_on"] if chosen is None else s["name"] in chosen
+    return found
+
+
+def _collections_for(paths: list[str]) -> dict:
+    try:
+        import content_search.api as cs
+        store = cs.service().store
+        out: dict[str, list[str]] = {}
+        for i in range(0, len(paths), 800):
+            chunk = paths[i:i + 800]
+            for r in store.conn.execute(
+                    f"""SELECT f.path, t.tag FROM files f JOIN file_tags t ON t.file_id=f.id
+                        WHERE t.kind='collection' AND f.path IN ({','.join('?' * len(chunk))})
+                        ORDER BY t.score DESC""", chunk):
+                out.setdefault(r[0], []).append(r[1])
+        return out
+    except Exception:
+        return {}
+
+
+@router.get("/setup")
+def setup():
+    settings = cfg.resolve(_stored())
+    games = _games()
+    suggested = planner.suggest_roles(
+        [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in list_drives()],
+        _system_root(), [g.get("install_path") or "" for g in games])
+    roles = {**suggested, **(settings.get("drive_roles") or {})}
+    drives = _drives(roles)
+    for d in drives:
+        mine = [g for g in games if planner.drive_for(g.get("install_path") or "", [d])]
+        d["games"] = len(mine)
+        d["games_bytes"] = sum(g.get("size_bytes") or 0 for g in mine)
+        d["suggested_role"] = suggested.get(d["root"])
+    return {"drives": drives, "roles": cfg.ROLES, "sources": _sources(settings), "settings": settings,
+            "styles": [{"id": k, **{x: v[x] for x in ("name", "description")}} for k, v in cfg.STYLES.items()],
+            "rule_presets": cfg.RULE_PRESETS, "layouts": {k: list(v) for k, v in cfg.LAYOUTS.items()},
+            "layout_examples": cfg.LAYOUTS, "kinds": cfg.KIND_LABELS, "games_known": len(games)}
+
+
+class SettingsBody(BaseModel):
+    settings: dict
+    style: Optional[str] = None
+
+
+@router.post("/settings")
+def save_settings(body: SettingsBody):
+    s = cfg.resolve(body.settings, body.style)
+    database.set_setting(SETTINGS_KEY, json.dumps(s))
+    return s
+
+
+def make_plan(settings: dict) -> dict:
+    roles = settings.get("drive_roles") or {}
+    games = _games()
+    if not roles:
+        roles = planner.suggest_roles(
+            [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in list_drives()],
+            _system_root(), [g.get("install_path") or "" for g in games])
+    drives = _drives(roles)
+    sources = [s for s in _sources(settings)
+               if s["on"] and (planner.drive_for(s["path"], drives) or {}).get("role") != "untouched"]
+    sw = settings["switches"]
+    items, left = walk.collect(sources, sw.get("keep_folders_together", True), sw.get("use_photo_date", True),
+                               [g.get("install_path") for g in games if g.get("install_path")])
+    cols = _collections_for([i["path"] for i in items if not i.get("unit") and i["kind"] == "documents"])
+    libraries = {s["name"]: s["path"] for s in walk.source_folders(safety.user_home(), os.environ.get("OneDrive"))}
+    plan = planner.build_plan(items, drives, settings, safety.user_home(), time.time(), cols, libraries,
+                              left_alone=left)
+    plan["games"] = planner.game_advice(games, drives)
+    plan["sources"] = [{"name": s["name"], "path": s["path"]} for s in sources]
+    plan["settings"] = settings
+    return plan
+
+
+class PlanBody(BaseModel):
+    settings: Optional[dict] = None
+    style: Optional[str] = None
+
+
+@router.post("/plan")
+async def plan(body: PlanBody):
+    settings = cfg.resolve(body.settings if body.settings is not None else _stored(), body.style)
+    p = await run_in_threadpool(make_plan, settings)
+    pid = uuid.uuid4().hex
+    with _plans_lock:
+        now = time.time()
+        for k in [k for k, v in _plans.items() if now - v["at"] > PLAN_TTL]:
+            del _plans[k]
+        _plans[pid] = {"at": now, "plan": p}
+    changes = [o for o in p["ops"] if o["action"] != "keep"]
+    return {"plan_id": pid, "summary": p["summary"], "games": p["games"], "sources": p["sources"],
+            "left_alone": p["left_alone"][:200], "left_alone_count": len(p["left_alone"]),
+            "preview": changes[:300], "changes": len(changes)}
+
+
+@router.get("/plan/{plan_id}/ops")
+def plan_ops(plan_id: str, action: Optional[str] = None, offset: int = 0, limit: int = 200):
+    with _plans_lock:
+        entry = _plans.get(plan_id)
+    if not entry:
+        raise HTTPException(404, "This preview has expired. Make a new one.")
+    ops = entry["plan"]["ops"]
+    if action:
+        ops = [o for o in ops if o["action"] == action]
+    limit = max(1, min(limit, 1000))
+    return {"total": len(ops), "ops": ops[max(0, offset):max(0, offset) + limit]}
+
+
+class ApplyBody(BaseModel):
+    plan_id: str
+    confirm: bool = False
+    exclude: list[str] = Field(default_factory=list)   # source paths the user unticked
+
+
+@router.post("/apply")
+def apply(body: ApplyBody):
+    if not body.confirm:
+        raise HTTPException(400, "Confirm first")
+    with _plans_lock:
+        entry = _plans.pop(body.plan_id, None)
+    if not entry:
+        raise HTTPException(404, "This preview has expired. Make a new one.")
+    skip = set(body.exclude)
+    ops = [o for o in entry["plan"]["ops"] if o["action"] in ("move", "recycle") and o["src"] not in skip]
+    if not ops:
+        raise HTTPException(400, "Nothing to do")
+    try:
+        run_id = runner().start(ops, entry["plan"]["summary"],
+                                remove_empty=entry["plan"]["settings"]["switches"].get("remove_empty_folders", True))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    return {"run_id": run_id, "operations": len(ops)}
+
+
+@router.get("/status")
+def status():
+    return {**runner().state, "running": runner().running}
+
+
+@router.post("/cancel")
+def cancel():
+    runner().cancel()
+    return {"cancelled": True}
+
+
+@router.get("/runs")
+def runs():
+    conn = database.get_connection()
+    try:
+        executor.ensure_tables(conn)
+        rows = conn.execute("""SELECT r.id, r.created, r.finished, r.status, r.undone,
+                                      SUM(o.status='done' AND o.action='move') AS moved,
+                                      SUM(o.status='done' AND o.action='recycle') AS recycled,
+                                      SUM(o.status='failed') AS failed, SUM(o.status='undone') AS undone_ops
+                               FROM organiser_runs r LEFT JOIN organiser_ops o ON o.run_id = r.id
+                               GROUP BY r.id ORDER BY r.id DESC LIMIT 20""").fetchall()
+        return {"runs": [dict(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@router.post("/runs/{run_id}/undo")
+def undo(run_id: int):
+    try:
+        runner().undo(run_id)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    return {"undoing": run_id}
