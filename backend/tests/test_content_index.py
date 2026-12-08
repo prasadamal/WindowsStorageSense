@@ -435,3 +435,13 @@ def test_empty_filtered_result_reports_matches_without_filters(library):
     r = run_query(library, "sunflower in 2001")
     assert r["results"] == [] and r["without_filters"] == 1
     assert run_query(library, "sunflower")["without_filters"] is None
+
+
+def test_folder_below_an_unrelated_appdata_name_is_allowed(fake_windows, root):
+    # Windows CI keeps temp folders under the *runner's* ...\AppData\Local\Temp;
+    # only the profile's real AppData (by location) is off limits.
+    docs = root / "AppData" / "Local" / "Temp" / "work" / "Docs"
+    docs.mkdir(parents=True)
+    assert rules.root_problem(str(docs)) is None
+    assert rules.root_problem(str(fake_windows.local / "Docs")) == "application data folder"
+    assert rules.root_problem(str(root / "AppData" / "node_modules")) is not None

@@ -1,0 +1,190 @@
+# Find by what's inside
+
+Private search of your files by what they contain and what they mean, run
+entirely on your PC. Type "rent agreement my landlord sent last year", "the
+PDF with my PAN number" or "photo of the Wi-Fi password sticker" and get the
+file, opened at the right page.
+
+## Is there a gap? (checked December 2026)
+
+| Tool | Finds text inside files? | Finds by meaning? | Reads photos/scans? | Notes |
+|---|---|---|---|---|
+| Windows Search (classic) | Yes, for indexed folders | No | No | Exact words only; indexing is often patchy. |
+| Windows semantic search | Yes | Yes | Yes (images) | **Only on Copilot+ PCs** (needs an NPU of 40+ TOPS). Reviewers report it indexing only part of their files. |
+| Everything (voidtools) | Slowly, with `content:` | No | No | Brilliant for file names; content search reads files at query time. |
+| DocFetcher | Yes | No | No | Java app, keyword search only. |
+| Copernic Desktop Search | Yes | No | No | Paid for most features; keyword search. |
+| Small open-source projects (Kensaku, Ferret, magpie...) | Yes | Yes | Some, via Tesseract | Hobby projects, few users; separate tools to install. |
+
+The gap is real: meaning search is either locked to new Copilot+ hardware or
+lives in small separate tools. Most PCs in India are not Copilot+ PCs. None of
+the mainstream options handle Hindi or Malayalam by meaning.
+
+**Our angle:** built into an app people already use for their storage, works
+on any Windows 10/11 PC, understands English, Hindi, Malayalam and ~90 other
+languages (a question in one language can find a document in another), reads
+photos and scans with Windows' own OCR (nothing extra to install), and never
+connects to the internet.
+
+Sources: [Microsoft: improved Windows Search on Copilot+ PCs](https://blogs.windows.com/windows-insider/2025/01/17/previewing-improved-windows-search-on-copilot-pcs-with-windows-insiders-in-the-dev-channel),
+[Windows Central: semantic indexing](https://www.windowscentral.com/software-apps/windows-11/how-to-get-started-with-semantic-indexing-on-windows-11),
+[Beebom: you probably can't use it](https://beebom.com/windows-11-semantic-search-rolling-out),
+[TechRadar review](https://www.techradar.com/computing/windows/hate-windows-11s-search-microsoft-is-fixing-it-with-ai-and-that-almost-makes-me-want-to-buy-a-copilot-pc),
+[Kensaku on AlternativeTo](https://alternativeto.net/software/kensaku/about/),
+[Ferret](https://github.com/Atattia/ferret), [magpie](https://github.com/newdee/magpie/wiki).
+
+## How to use it
+
+1. Open **Find** in the sidebar (or press **Ctrl+Shift+F**).
+2. Check the folders on the right. By default: Documents, Desktop, Downloads
+   and Pictures (also when Windows keeps them on OneDrive). Add or remove any.
+3. Choose **Start indexing**. The app reads your documents once, quietly in
+   the background. After that it only re-reads files that changed (every 6
+   hours, or when you choose **Update index**).
+4. Type what you remember. The app shows what it understood as chips
+   ("PDFs", "Last year (2025)", "In Downloads"). Click × on a chip to drop it.
+5. Use ↑/↓ and Enter to open a result. PDFs open at the matching page. Other
+   buttons: show in File Explorer, copy the path.
+
+## How it works (plain words)
+
+1. **Walk** the chosen folders, skipping anything that must never be read
+   (see Privacy below).
+2. **Read** each file's text: PDFs page by page, Word, Excel (each sheet),
+   PowerPoint (each slide and its notes), OpenDocument, web pages, saved
+   emails (.eml), RTF, and plain text, Markdown, CSV and code in any common
+   encoding. Photos and scanned PDFs are read with Windows' own text
+   recognition (OCR) if you turn it on.
+3. **Cut** the text into passages of roughly a paragraph or two (300-500
+   "tokens"), remembering the page, sheet or slide.
+4. **Index** the passages two ways, in one database file:
+   - a **word index** (SQLite FTS5 with BM25 ranking) for exact words, with
+     Hindi/Malayalam words kept whole;
+   - a **meaning index**: each passage becomes a list of 384 numbers from a
+     small AI model (multilingual-e5-small). Passages about the same thing get
+     similar numbers even if the words differ.
+5. **Search**: your question is split into filters (type, date, folder,
+   size) and words. The word index, the meaning index and file names each
+   give a ranked list; these are merged with *reciprocal-rank fusion* (a file
+   high in several lists wins), plus a small bonus for recent files and file
+   names that match. Each result says why it matched: words, meaning, or name.
+
+Only changed files are re-read: a file is skipped if its size and date are
+unchanged, and if only the date changed its content fingerprint (hash) is
+compared before re-reading. Deleted files disappear from the index on the
+next run (and are hidden from results immediately).
+
+## What it understands in a question
+
+- **Types**: pdf, photo/picture/image/screenshot, excel/sheet/csv,
+  word/docx, slides/powerpoint/deck, video/movie, song/music/audio,
+  email, zip/archive (also फोटो, ഫോട്ടോ, वीडियो, വീഡിയോ).
+- **Dates** (by the file's last-changed date): today, yesterday, this/last
+  week, this/last month, this/last year, last 10 days, recent, "in March",
+  "March 2024", "2024".
+- **Folders**: "in Downloads", "from my Desktop folder", or the name of any
+  folder you added.
+- **Size**: big/large (over 25 MB), huge (over 500 MB), "over 5 MB", "under
+  100 KB".
+- **Common other wordings** (e.g. payslip ↔ salary slip, rent agreement ↔
+  lease, CV ↔ resume, Aadhaar ↔ Aadhar) are searched too.
+
+## Privacy and safety
+
+- **Local only.** Reading, indexing, the AI model and OCR all run on this PC.
+  The model ships inside the installer; the app makes no internet connection
+  for this feature. The search API needs the per-launch token like the rest
+  of the app.
+- **Read-only.** This feature never changes, moves or deletes your files.
+- **Never indexed, whatever you choose:** Windows and Program Files, the
+  app's own data, AppData and ProgramData, hidden and system folders,
+  `node_modules`, `.git`, virtual environments and build folders, browser
+  profiles (saved passwords and history), password-manager and wallet
+  folders, `.ssh`/`.aws` and similar, and secret files such as `.env`,
+  `*.pem`, `*.key`, `*.pfx`, `id_rsa*`, `*.kdbx`, `wallet.dat`. These files
+  are not even listed by name.
+- **You can exclude** any folder, set a size limit (default 50 MB per file;
+  bigger files are found by name only), and turn OCR or meaning search off.
+- **Deleting:** "Delete index" removes the single index file
+  (`%LOCALAPPDATA%\WindowsStorageSense\content_index.db`) at once. Your
+  folder choices are kept; indexing stays off until you start it again.
+
+## Limits (honest list)
+
+- **The small model is not magic.** It handles everyday questions well, but
+  sometimes misses an obvious synonym (we add a few common ones by hand) and
+  is weaker across languages than within one. Exact words always work.
+- **Dates are file dates**, not dates written inside the document. "Last
+  year" means "changed last year". If nothing matches, the page tells you how
+  many files match without the filters.
+- **Old formats** (.doc, .xls, .ppt), encrypted PDFs and Outlook .msg/.pst
+  files are found by name only.
+- **OCR** depends on Windows' installed OCR language packs. Windows OCR does
+  not read Hindi or Malayalam script on most PCs (to be confirmed on a real
+  PC). Only the first 30 scanned pages of a PDF are read.
+- **First indexing takes time** with meaning search on: about 13 files (40
+  passages) per second on a 2-core budget, so ~13 minutes for 10,000 typical
+  documents. Words-only indexing is ~360 files per second.
+- **Meaning search is held in memory** (about 0.8 KB per passage, ~80 MB for
+  100,000 passages). Fine up to a few hundred thousand passages; beyond that,
+  the planned upgrade is the `sqlite-vec` extension.
+- **No live watching yet.** New files show up after the next run (every 6
+  hours or on demand). A live watcher (ReadDirectoryChangesW) is a TODO.
+
+## Performance (measured in the Linux dev container)
+
+| Test | Result |
+|---|---|
+| 10,000 generated files (39 MB: txt, md, csv, docx, pdf), words only | first index 28 s (361 files/s), re-check with no changes 0.3 s, index 61 MB, search 41 ms median |
+| 500 files with the real meaning model (2 threads) | 39 s (13 files/s, ~40 passages/s), index 8 MB, search 13 ms median |
+
+Run it yourself: `cd backend && python -m content_search.bench --files 5000`
+(add `--real` to use the model). Real Windows numbers depend on the disk and
+CPU; see "Windows checks" in `WHATS_LEFT.md`.
+
+## Background behaviour
+
+- Runs in its own thread at low priority (Windows "background mode": lower CPU
+  and disk priority; the backend process drops to below-normal while it
+  works), sleeps briefly between files, and uses at most 2 CPU threads for the
+  AI model.
+- Pauses itself while Windows **battery saver** is on, and resumes after.
+- Pause, resume and stop at any time; a stopped run forgets nothing.
+- A file that fails to read (damaged, locked, too slow: 30 s limit) is noted
+  and skipped; it never stops the run.
+
+## The model decision
+
+| | multilingual-e5-small (chosen) | paraphrase-multilingual-MiniLM-L12-v2 |
+|---|---|---|
+| Size (8-bit) | 118 MB + 17 MB tokenizer | 118 MB + 9 MB tokenizer |
+| Languages | ~100, **including Malayalam** | ~50, Hindi yes, **no Malayalam** |
+| Our 14-question test (EN/HI/ML) | 12/14 top hit (same as full-size model) | 10/14 |
+| Speed (2 threads, ~360-token passages) | ~16 passages/s in that test | ~8 passages/s |
+| License | MIT | Apache-2.0 |
+
+We use the 8-bit export that works the same on every x86 CPU (an
+alternative build tuned for newer Intel CPUs can lose accuracy on older ones).
+
+**Installer size:** the model adds about 135 MB on disk (about 80 MB inside
+the compressed installer); ONNX Runtime, PDFium and the tokenizer add about
+another 20-25 MB compressed. If that is too much, the alternative is
+"download once on first use" (about 80 MB, from Hugging Face, hash-checked,
+only after the user agrees). That breaks the current "no outbound
+connections" promise for one optional download, so it is Amal's decision;
+only the bundled option is built.
+
+## For developers
+
+- Code: `backend/content_search/` (one module per step, listed in its
+  `__init__.py`), routes in `content_search/api.py` under `/search/*`.
+- The meaning model is behind an `Embedder` interface. Tests use a
+  deterministic stub (`WSS_EMBEDDER=stub`); `tests/test_content_model.py`
+  runs the real model only when it is present.
+- `scripts/fetch-tools.py` downloads the model (pinned commit and SHA-256) to
+  `backend/models/`; electron-builder copies it to `resources/models`.
+- `main.exe --self-check out.json` checks FTS5, PDF reading, the model and
+  OCR inside the frozen build; the Windows smoke test runs it after install.
+- The File Explorer name search (`/explorer/search`) answers from the index
+  when the index covers the folder (`"source": "index"`), and still walks the
+  disk otherwise.

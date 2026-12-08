@@ -108,7 +108,10 @@ def root_problem(path: str) -> Optional[str]:
     parts = [p for p in rest.split("\\") if p]
     if not parts:
         return "a whole drive is too broad: choose folders"
-    if any(skip_dir_name(p) for p in parts):
+    # AppData / ProgramData are matched by *location* above (the real ones);
+    # a folder that merely sits under some other "AppData" name is judged
+    # by its other parts, like safety.user_scan_root_problem does.
+    if any(skip_dir_name(p) for p in parts if p not in ("appdata", "programdata")):
         return "hidden, package, browser-profile or app folder"
     if norm in (safety.normalize(safety.user_home()), safety.normalize(safety._system_drive() + "\\Users")):
         return "the whole user profile is too broad: choose folders inside it"
