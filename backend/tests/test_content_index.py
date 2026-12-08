@@ -423,3 +423,15 @@ def test_snippet_without_terms_is_the_start():
 def test_snippet_has_no_html():
     parts = build_snippet("<script>alert(1)</script> rent", ["rent"])
     assert "".join(p["text"] for p in parts) == "<script>alert(1)</script> rent"  # plain text, UI escapes it
+
+
+def test_synonyms_find_other_wording(svc, fake_windows):
+    make_pdf(fake_windows.documents / "march.pdf", ["Salary slip for March. Net pay 51,200."])
+    index(svc, [fake_windows.documents])
+    assert paths(run_query(svc, "payslip", mode="words")) == ["march.pdf"]
+
+
+def test_empty_filtered_result_reports_matches_without_filters(library):
+    r = run_query(library, "sunflower in 2001")
+    assert r["results"] == [] and r["without_filters"] == 1
+    assert run_query(library, "sunflower")["without_filters"] is None

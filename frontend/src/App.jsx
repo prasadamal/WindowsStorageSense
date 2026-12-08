@@ -4,7 +4,7 @@ import {
   LayoutDashboard, HardDrive, Files, Copy, Trash2, Gamepad2,
   Download, FolderOpen, Settings, Rocket, RefreshCw, Shield,
   FolderSearch, Music, Share2, Search, Sparkles, Layers,
-  BarChart2, Activity, Keyboard,
+  BarChart2, Activity, Keyboard, FileSearch,
 } from 'lucide-react';
 
 import useStore from './store';
@@ -32,6 +32,7 @@ import SmartOptimizerPage from './pages/SmartOptimizerPage';
 import DeepAnalyzerPage from './pages/DeepAnalyzerPage';
 import ViewerPage from './pages/ViewerPage';
 import SystemMonitorPage from './pages/SystemMonitorPage';
+import FindPage from './pages/FindPage';
 
 // ---------------------------------------------------------------------------
 // Sidebar navigation structure — grouped sections
@@ -48,6 +49,7 @@ const NAV_SECTIONS = [
   {
     label: 'Explore',
     items: [
+      { to: '/find', icon: FileSearch, label: 'Find' },
       { to: '/explorer', icon: FolderSearch, label: 'File Explorer' },
       { to: '/view', icon: Files, label: 'Open File' },
     ],
@@ -207,10 +209,16 @@ function AppInner() {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       }
+      // Ctrl+Shift+F: Find by what's inside
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setPaletteOpen(false);
+        navigate('/find');
+      }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, []);
+  }, [navigate]);
 
   if (checking) {
     return (
@@ -244,6 +252,7 @@ function AppInner() {
             <Route path="/analyzer"        element={wrap(<DeepAnalyzerPage />)} />
             <Route path="/system"          element={wrap(<SystemMonitorPage />)} />
             <Route path="/view"            element={wrap(<ViewerPage />)} />
+            <Route path="/find"            element={wrap(<FindPage />)} />
             <Route path="/explorer"        element={wrap(<FileExplorerPage />)} />
             <Route path="/optimizer"       element={wrap(<SmartOptimizerPage />)} />
             <Route path="/media"           element={wrap(<MediaOrganizerPage />)} />

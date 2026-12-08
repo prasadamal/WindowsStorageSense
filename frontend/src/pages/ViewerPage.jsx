@@ -78,7 +78,7 @@ export default function ViewerPage() {
       <Suspense fallback={<Status>Loading viewer…</Status>}>
         {(file.kind === 'audio' || file.kind === 'video') && <MediaViewer key={file.path} file={file} open={open} />}
         {file.kind === 'image' && <ImageViewer key={file.path} file={file} open={open} slideshow={slideshow} setSlideshow={setSlideshow} />}
-        {file.kind === 'pdf' && <PdfViewer key={file.path} file={file} />}
+        {file.kind === 'pdf' && <PdfViewer key={file.path} file={file} initialPage={path === state?.path ? state?.page : undefined} />}
         {file.kind === 'text' && <TextViewer key={file.path} file={file} />}
         {file.kind === 'archive' && <ArchiveViewer key={file.path} file={file} open={open} />}
         {file.kind === 'other' && <Status>No built-in preview for this file type. Choose “Open in another app” to open it.</Status>}

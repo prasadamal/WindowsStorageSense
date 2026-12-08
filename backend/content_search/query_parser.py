@@ -85,6 +85,22 @@ contain has called named saying says mentions mention mentioning
 _LETTER = r"\w\u0900-\u0DFF\u200c\u200d"
 WORD_RE = re.compile(rf"[{_LETTER}][{_LETTER}'\-.@]*")
 
+# Everyday words for the same document, used as extra keyword terms (the
+# meaning model covers far more, but a small model misses some of these).
+SYNONYMS = {
+    "payslip": ["salary", "slip", "pay"], "pay slip": ["payslip", "salary"], "salary slip": ["payslip"],
+    "rent agreement": ["lease", "tenancy", "rental"], "lease": ["rent", "rental", "tenancy"],
+    "rental": ["rent", "lease"], "tenancy": ["lease", "rent"],
+    "resume": ["cv", "biodata", "curriculum"], "cv": ["resume", "biodata"], "biodata": ["resume", "cv"],
+    "wifi": ["wi-fi", "wireless", "router"], "wi-fi": ["wifi", "router"],
+    "invoice": ["bill", "receipt"], "bill": ["invoice", "receipt"], "receipt": ["invoice", "bill"],
+    "marksheet": ["marks", "grade", "result"], "marks": ["marksheet", "grade"],
+    "aadhaar": ["aadhar", "uidai"], "aadhar": ["aadhaar", "uidai"],
+    "pan": ["permanent account number"], "passport": ["visa"], "emi": ["loan", "instalment", "installment"],
+    "insurance": ["policy", "premium"], "prescription": ["doctor", "medicine", "rx"],
+    "ticket": ["pnr", "booking"], "itr": ["income tax", "return"], "form 16": ["tds", "salary"],
+}
+
 SIZE_UNITS = {"kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3}
 
 
@@ -93,6 +109,7 @@ class ParsedQuery:
     raw: str
     text: str = ""
     terms: list[str] = field(default_factory=list)
+    extra_terms: list[str] = field(default_factory=list)   # synonyms: matched, never required
     kinds: list[str] = field(default_factory=list)
     exts: list[str] = field(default_factory=list)
     date_from: Optional[float] = None
@@ -279,6 +296,13 @@ def parse(raw: str, now: Optional[datetime] = None, ignore: Iterable[str] = (),
                 q.terms.append(part)
     if not q.text and q.terms:
         q.text = " ".join(q.terms)
+    low = " " + " ".join(q.terms) + " "
+    for key, alts in SYNONYMS.items():
+        if f" {key} " in low:
+            for alt in alts:
+                for w in alt.split():
+                    if w not in q.terms and w not in q.extra_terms:
+                        q.extra_terms.append(w)
     return q
 
 

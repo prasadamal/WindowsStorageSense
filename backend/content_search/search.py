@@ -178,15 +178,16 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
                 f"""SELECT c.id, c.file_id FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid
                     JOIN files f ON f.id = c.file_id
                     WHERE chunks_fts MATCH ? AND {filt} ORDER BY bm25(chunks_fts) LIMIT 400""",
-                [fts_query(q.terms)] + fargs).fetchall()
+                [fts_query(q.terms + q.extra_terms)] + fargs).fetchall()
             keyword = [Hit(r[1], r[0]) for r in rows]
         except Exception:
             keyword = []
 
     names: list[Hit] = []
     if q.terms:
-        like = " OR ".join(["f.name LIKE ? ESCAPE '!'"] * len(q.terms))
-        largs = ["%" + t.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%" for t in q.terms]
+        name_terms = q.terms + q.extra_terms
+        like = " OR ".join(["f.name LIKE ? ESCAPE '!'"] * len(name_terms))
+        largs = ["%" + t.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%" for t in name_terms]
         rows = conn.execute(f"""SELECT f.id FROM files f WHERE ({like}) AND {filt}
                                 ORDER BY f.mtime DESC LIMIT 400""", largs + fargs).fetchall()
         names = [Hit(r[0]) for r in rows]
@@ -237,7 +238,7 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
         chunk = None
         if r.chunk_id is not None:
             chunk = conn.execute("SELECT page, label, text FROM chunks WHERE id=?", (r.chunk_id,)).fetchone()
-        snippet = build_snippet(chunk["text"], q.terms) if chunk else []
+        snippet = build_snippet(chunk["text"], q.terms + q.extra_terms) if chunk else []
         words = [p["text"].lower() for p in snippet if p["hit"]]
         results.append({
             "path": f["path"], "name": f["name"], "folder": f["folder"], "kind": f["kind"], "ext": f["ext"],
@@ -251,8 +252,14 @@ def run_query(service, query: str, ignore: Iterable[str] = (), limit: int = 30,
         if len(results) >= limit:
             break
 
+    # Nothing passed the filters: say whether removing them would help.
+    without_filters = None
+    if not results and q.chips:
+        relaxed = run_query(service, query, ignore=[c["key"] for c in q.chips], limit=limit, now=now, mode=mode)
+        without_filters = len(relaxed["results"])
+
     return {
-        "query": q.to_dict(), "results": results, "took_ms": round((time.perf_counter() - t0) * 1000, 1),
+        "query": q.to_dict(), "results": results, "without_filters": without_filters, "took_ms": round((time.perf_counter() - t0) * 1000, 1),
         "meaning_used": embedder is not None and bool(meaning), "meaning_note": meaning_note,
         "indexed_files": store.stats()["files"],
     }

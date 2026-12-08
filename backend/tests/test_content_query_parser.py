@@ -142,3 +142,11 @@ def test_odd_characters_do_not_crash():
     for text in ['"quoted" AND (stuff)', "C:\\Users\\x", "a*b?c", "50% off", "email@example.com", "🙂"]:
         parse(text, NOW)
     assert "email@example.com" in parse("email@example.com", NOW).terms
+
+
+def test_synonyms_are_extra_terms_only():
+    q = parse("payslip from march", NOW)
+    assert "payslip" in q.terms
+    assert {"salary", "slip"} <= set(q.extra_terms)
+    assert "salary" not in q.terms
+    assert "lease" in parse("rent agreement", NOW).extra_terms

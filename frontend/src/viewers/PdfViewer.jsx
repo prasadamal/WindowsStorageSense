@@ -41,7 +41,7 @@ function PdfPage({ pdf, number, zoom, setError, onVisible }) {
     {visible && <canvas ref={canvas} aria-label={'PDF page ' + number} className="mx-auto bg-white shadow" />}
   </div>;
 }
-export default function PdfViewer({ file }) {
+export default function PdfViewer({ file, initialPage }) {
   const [doc, setDoc] = useState(null);
   const [error, setError] = useState(null);
   const [password, setPassword] = useState('');
@@ -111,6 +111,13 @@ export default function PdfViewer({ file }) {
     } catch (err) { if (run === query.current) setError(err); }
     finally { if (run === query.current) setSearching(false); }
   }
+  // Opened from a search result: go straight to the matching page.
+  useEffect(() => {
+    if (!doc || !initialPage) return;
+    const target = Math.max(1, Math.min(doc.numPages, Number(initialPage) || 1));
+    const t = setTimeout(() => jump(target), 50);
+    return () => clearTimeout(t);
+  }, [doc, initialPage]);
   function jump(number) {
     document.getElementById('pdf-page-' + number)?.scrollIntoView({ block: 'start' });
     pendingResume.current = false;

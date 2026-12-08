@@ -18,6 +18,7 @@ const ALL_ITEMS = [
   // Pages
   { type: 'page', label: 'Dashboard',         to: '/dashboard',      keywords: 'overview home drives health' },
   { type: 'page', label: 'Deep Analyzer',     to: '/analyzer',       keywords: 'largest files analyze extension age orphan tree' },
+  { type: 'page', label: 'Find',              to: '/find',           keywords: 'find search inside content text meaning pdf document ocr ctrl+shift+f' },
   { type: 'page', label: 'File Explorer',     to: '/explorer',       keywords: 'browse files folders navigate' },
   { type: 'page', label: 'Smart Optimizer',   to: '/optimizer',      keywords: 'empty similar folders c drive hog ssd hdd scatter' },
   { type: 'page', label: 'Media Organizer',   to: '/media',          keywords: 'photos videos music organize library' },
