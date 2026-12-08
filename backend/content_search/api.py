@@ -1,0 +1,176 @@
+"""
+HTTP routes under /search/*. All of them sit behind the app's per-launch token
+middleware like every other route.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
+
+from . import embedder as emb_mod
+from .indexer import SearchService
+from .search import fast_name_search, run_query
+from .store import fts5_available
+
+router = APIRouter(prefix="/search")
+log = logging.getLogger("storageSense.search")
+
+_service: Optional[SearchService] = None
+_service_lock = threading.Lock()
+JOB_ID = "content_search_reindex"
+
+
+def index_path() -> Path:
+    import database  # the index lives next to the app's main database
+    return Path(database.DB_PATH).parent / "content_index.db"
+
+
+def service() -> SearchService:
+    global _service
+    with _service_lock:
+        if _service is None or _service.store.path != index_path():
+            _service = SearchService(index_path())
+        return _service
+
+
+def startup() -> None:
+    """Called from the app's lifespan: schedule re-indexing (only runs once the user enabled search)."""
+    try:
+        import scheduler
+        s = service().settings()
+        if s["schedule_hours"]:
+            scheduler.add_interval_job(lambda: service().scheduled_run(), hours=s["schedule_hours"], job_id=JOB_ID)
+    except Exception:
+        log.exception("could not schedule search re-indexing")
+
+
+def shutdown() -> None:
+    if _service is not None:
+        _service.cancel()
+        _service.wait(5)
+
+
+def fast_explorer_search(root_path: str, query: str, limit: int) -> Optional[list[str]]:
+    """Used by /explorer/search; None means 'walk the disk instead'."""
+    try:
+        return fast_name_search(service(), root_path, query, limit)
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+
+class FoldersRequest(BaseModel):
+    folders: Optional[list[str]] = None     # replace the list
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+
+
+class SettingsRequest(BaseModel):
+    max_file_mb: Optional[int] = None
+    ocr_enabled: Optional[bool] = None
+    semantic_enabled: Optional[bool] = None
+    schedule_hours: Optional[int] = None
+    pause_on_battery_saver: Optional[bool] = None
+    excluded: Optional[list[str]] = None
+
+
+class QueryRequest(BaseModel):
+    query: str = Field(..., max_length=500)
+    ignore: list[str] = Field(default_factory=list)   # chip keys the user removed
+    limit: int = Field(30, ge=1, le=200)
+    mode: str = Field("hybrid", pattern="^(hybrid|words|meaning)$")
+
+
+class StartRequest(BaseModel):
+    full: bool = False
+
+
+@router.get("/folders")
+def get_folders():
+    s = service().settings()
+    return {"folders": s["folders"], "excluded": s["excluded"]}
+
+
+@router.post("/folders")
+def post_folders(req: FoldersRequest):
+    svc = service()
+    current = svc.settings()["folders"]
+    folders = list(req.folders) if req.folders is not None else list(current)
+    folders += [f for f in req.add if f not in folders]
+    folders = [f for f in folders if f not in set(req.remove)]
+    result = svc.set_folders(folders)
+    if req.exclude:
+        result["excluded"] = svc.exclude(req.exclude)
+    else:
+        result["excluded"] = svc.settings()["excluded"]
+    return result
+
+
+@router.get("/settings")
+def get_settings():
+    svc = service()
+    return {**svc.settings(), "fts5": fts5_available(), "meaning": emb_mod.embedder_status(),
+            "index_path": str(svc.store.path)}
+
+
+@router.post("/settings")
+def post_settings(req: SettingsRequest):
+    changes = req.model_dump(exclude_none=True)
+    svc = service()
+    if "excluded" in changes:
+        svc.update_settings({"excluded": []})
+        svc.exclude(changes.pop("excluded"))
+    out = svc.update_settings(changes)
+    if "schedule_hours" in changes:
+        startup()
+    return out
+
+
+@router.post("/index/start")
+def index_start(req: Optional[StartRequest] = None):
+    return service().start(full=bool(req and req.full))
+
+
+@router.post("/index/pause")
+def index_pause():
+    service().pause("paused by you")
+    return service().status()
+
+
+@router.post("/index/resume")
+def index_resume():
+    service().resume()
+    return service().status()
+
+
+@router.post("/index/cancel")
+def index_cancel():
+    service().cancel()
+    return {"cancelled": True}
+
+
+@router.get("/index/status")
+def index_status():
+    return service().status()
+
+
+@router.delete("/index")
+def index_delete():
+    service().wipe()
+    return {"deleted": True}
+
+
+@router.post("/query")
+async def query(req: QueryRequest):
+    if not req.query.strip():
+        raise HTTPException(400, "Type something to search for")
+    return await run_in_threadpool(run_query, service(), req.query, req.ignore, req.limit, None, req.mode)

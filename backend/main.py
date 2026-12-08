@@ -58,6 +58,7 @@ import report_exporter as re_
 from auth import TOKEN_HEADER, TokenAuthMiddleware, token_ok
 from viewer_api import router as viewer_router
 from archive_api import router as archive_router
+import content_search.api as content_search
 
 APP_VERSION = "3.1.0"
 logger = logging.getLogger("storageSense")
@@ -117,7 +118,9 @@ async def lifespan(app: FastAPI):
     init_db()
     mark_interrupted_sessions()
     start_scheduler()
+    content_search.startup()
     yield
+    content_search.shutdown()
     stop_scheduler()
 
 
@@ -148,6 +151,7 @@ app.add_middleware(
 )
 app.include_router(viewer_router)
 app.include_router(archive_router)
+app.include_router(content_search.router)
 
 
 # ---------------------------------------------------------------------------
@@ -707,7 +711,11 @@ def api_open_in_explorer(req: OpenFileRequest):
 
 @app.get("/explorer/search")
 def api_explorer_search(root_path: str, query: str, limit: int = 200):
-    return {"results": fe.search_files(root_path, query, limit)}
+    # Fast path: answer from the search index when it covers this folder.
+    hits = content_search.fast_explorer_search(root_path, query, limit)
+    if hits is not None:
+        return {"results": [fe._format_entry(Path(p)) for p in hits], "source": "index"}
+    return {"results": fe.search_files(root_path, query, limit), "source": "disk"}
 
 
 # ---------------------------------------------------------------------------

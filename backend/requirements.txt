@@ -16,3 +16,17 @@ charset-normalizer==3.5.3
 apscheduler==3.10.4
 pywin32==306; sys_platform == "win32"
 wmi==1.5.1; sys_platform == "win32"
+
+# "Find by what's inside" (content search)
+numpy>=1.26,<3   # already pulled in by rawpy; range keeps them compatible
+pypdfium2==5.15.2
+onnxruntime==1.32.0
+tokenizers==0.23.3
+# Windows' built-in OCR (Windows.Media.Ocr) through the PyWinRT projections
+winrt-runtime==4.2.1; sys_platform == "win32"
+winrt-Windows.Media.Ocr==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Globalization==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957; sys_platform == "win32"
