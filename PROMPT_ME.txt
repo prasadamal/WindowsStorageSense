@@ -1,6 +1,6 @@
 WINDOWSSTORAGESENSE — PROMPT ME
 ================================
-Last updated: 23 November 2026. Founder: Amal Prasad (company Ariyoo).
+Last updated: 8 December 2026. Founder: Amal Prasad (company Ariyoo).
 Status: OPEN-SOURCE IT UNDER A NEW NAME, OR LEAVE IT.
 
 THE IDEA
@@ -33,6 +33,20 @@ Done:
 - smartnotes/ removed; dependencies updated (Python 3.11+ now required); README made accurate.
 Still open (needs a decision): new name; cut to 5 features; tag a release; winget; Electron 30 is
 end-of-life (upgrade); code-signing.
+
+PROGRESS (8 Dec 2026, branch claude/content-search, built on draft PR #17, not merged)
+New feature: "Find by what's inside". Search files by contents and meaning, fully on the PC.
+- Gap confirmed: Windows' meaning search needs a Copilot+ PC (NPU); Everything/DocFetcher/Copernic
+  are keyword-only; open-source rivals are small hobby tools. Notes: docs/CONTENT_SEARCH.md.
+- Backend: backend/content_search/ (rules, extractors, Windows OCR, FTS5 + vectors, query parser,
+  hybrid ranking, background indexer) and /search/* API behind the token. Read-only for user files;
+  never indexes system/app folders or secret files.
+- Model: multilingual-e5-small, 8-bit ONNX (MIT). Beat MiniLM in our English/Hindi/Malayalam test
+  and covers Malayalam. Bundled at build time (pinned SHA-256): about +100 MB installer.
+- UI: Find page (Ctrl+Shift+F), chips, snippets, "matched by meaning", PDFs open at the page.
+- Tests: 271 backend (127 new) + 9 frontend. Bench: 10k files in 28 s words-only; ~13 files/s
+  with the meaning model.
+Decisions open: bundle model vs download once; OCR default (off); the app's new name.
 
 THE ONLY ANGLE THAT CAN WORK
 An open-source, no-telemetry, all-in-one cleaner with a modern UI (free trusted competitors:

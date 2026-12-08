@@ -445,3 +445,17 @@ def test_folder_below_an_unrelated_appdata_name_is_allowed(fake_windows, root):
     assert rules.root_problem(str(docs)) is None
     assert rules.root_problem(str(fake_windows.local / "Docs")) == "application data folder"
     assert rules.root_problem(str(root / "AppData" / "node_modules")) is not None
+
+
+def test_onedrive_online_only_files_are_not_opened(svc, fake_windows, monkeypatch):
+    from content_search import indexer as ix
+    write(fake_windows.documents / "cloud.txt", "secret cloud contents")
+    write(fake_windows.documents / "local.txt", "local contents")
+    monkeypatch.setattr(ix, "is_cloud_only", lambda st: st.st_size == len("secret cloud contents"))
+    index(svc, [fake_windows.documents])
+    assert svc.store.file_row(str(fake_windows.documents / "cloud.txt"))["status"] == "cloud_only"
+    assert run_query(svc, "secret")["results"] == []
+    assert paths(run_query(svc, "cloud")) == ["cloud.txt"]          # still found by name
+    monkeypatch.setattr(ix, "is_cloud_only", lambda st: False)      # user made it available offline
+    assert index(svc)["updated"] == 1
+    assert paths(run_query(svc, "secret")) == ["cloud.txt"]

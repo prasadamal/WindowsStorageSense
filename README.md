@@ -54,6 +54,7 @@ On launch Electron generates a random per-launch API token, starts `resources/ba
 | 18 | **Toast Notifications** | Success/error/warning/info slide-in toasts |
 | 19 | **Error Boundary** | React crash boundary — shows "Try again" instead of white screen |
 | 20 | **Tray Icon** | Runs in the system tray; minimize-to-tray instead of quit |
+| 21 | **Find by what's inside** | Search your files by their contents and meaning ("rent agreement my landlord sent last year"), in English, Hindi, Malayalam and more. PDFs, Office, emails, text; photos and scans with Windows OCR. Runs fully on this PC. Ctrl+Shift+F |
 
 ---
 
@@ -65,6 +66,15 @@ supports audio and video (native playback or FFmpeg fallback), images
 (including multi-page TIFF), searchable PDFs, text/JSON, and archives.
 Archive extraction is a separate, explicit action, and existing files are
 not overwritten. Unsupported file types can still be opened with another app.
+
+## Find by what's inside
+
+Open **Find** (Ctrl+Shift+F), check which folders to search, and choose
+**Start indexing**. Then type what you remember about a file. The app
+understands file types, dates, folders and sizes in your question, finds
+exact words and similar meaning, and opens PDFs at the matching page.
+Everything, including the small AI model, runs on your PC. How it works,
+limits and privacy: [docs/CONTENT_SEARCH.md](docs/CONTENT_SEARCH.md).
 
 ## Building a Windows Installer (EXE)
 
@@ -82,7 +92,8 @@ not overwritten. Unsupported file types can still be opened with another app.
 ```
 
 This will:
-1. Install Pillow and generate `frontend/public/icon.ico` + `tray-icon.png`
+1. Install Pillow and generate `frontend/public/icon.ico` + `tray-icon.png`;
+   download the pinned FFmpeg, 7-Zip and search model (`scripts/fetch-tools.py`)
 2. Run the backend test suite (skip with `-SkipTests`)
 3. Install Python deps + PyInstaller; compile `backend/dist/main/main.exe`
 4. Install npm deps; build the React app with Vite
@@ -209,6 +220,12 @@ If you are on Windows 7/8 you may need to install [WMF 5.1](https://www.microsof
 - **Data.** Scan results are stored in SQLite at
   `%LOCALAPPDATA%\WindowsStorageSense\`; only the two most recent scans are
   kept. No telemetry.
+- **Search index.** The "Find by what's inside" index stays on this PC
+  (`content_index.db` next to the database), can be deleted any time from the
+  Find page, and never includes protected folders or secret files (system
+  and app folders, AppData, browser profiles, password vaults, keys, `.env`).
+  The search model and OCR run locally; this feature only reads files, it
+  never changes, moves or deletes them.
 - **Network.** The app makes no outbound connections except when you use
   *Quick Transfer → internet upload*, which sends the one file you picked to
   file.io. LAN sharing only serves the files you chose, and only to someone

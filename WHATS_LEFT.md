@@ -13,6 +13,45 @@ actual NSIS artifact and checks that it starts with its bundled backend.
 final name and app license; signing and SmartScreen; update strategy and
 winget. Recycle Bin and dry-run safeguards remain on.
 
+## Find by what's inside (branch `claude/content-search`, built on PR #17)
+
+Private search of files by contents and meaning; details in
+[docs/CONTENT_SEARCH.md](docs/CONTENT_SEARCH.md).
+
+**Done:** backend package `backend/content_search/` (safe folder rules,
+extractors for PDF/Office/HTML/EML/RTF/text, optional Windows OCR, FTS5 word
+index, multilingual meaning model, query understanding, hybrid ranking,
+pausable low-priority background indexer, `/search/*` API); Find page
+(Ctrl+Shift+F) with chips, snippets, keyboard use and index panel; PDFs open
+at the matching page; File Explorer name search uses the index when it can;
+model bundled at build time (pinned SHA-256); `main.exe --self-check` run by
+the Windows smoke test; 127 new backend tests (271 in all), plus 6 new frontend tests.
+
+**Only a real Windows PC can confirm:**
+- Windows OCR on photos and scans, and which OCR languages the PC has
+  (probably not Hindi/Malayalam script).
+- Indexing speed and how quiet it feels on a typical laptop (HDD vs SSD,
+  4-core CPU), and battery-saver auto-pause.
+- OneDrive "files on demand": online-only files are listed by name but not
+  opened (opening one would download it). Check on a PC with OneDrive.
+- A real 5-10k document library: result quality for Amal's own Malayalam
+  and Hindi documents.
+
+**Next steps for this feature:** live file
+watcher (ReadDirectoryChangesW) instead of the 6-hour re-check; `sqlite-vec`
+for very large libraries; old .doc/.xls/.ppt text; "search inside this
+folder" from File Explorer.
+
+**Decisions for Amal:**
+1. *Model size:* bundling adds about 100 MB to the installer. Alternative:
+   download once on first use (needs an internet connection once, after the
+   user agrees). Recommended: keep it bundled; "no outbound connections" is a
+   selling point.
+2. *OCR default:* currently **off** (slow; most value is in PDFs and Office
+   files). Recommended: off, with the toggle shown on the Find page.
+3. *Name:* still open; "Find by what's inside" is a feature name, not an app
+   name.
+
 ## What would make it stand out
 
 In order, after a verified installer:

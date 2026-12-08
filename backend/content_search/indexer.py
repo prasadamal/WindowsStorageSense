@@ -49,6 +49,14 @@ DEFAULT_SETTINGS = {
     "extract_timeout_s": 30,
     "pause_on_battery_saver": True,
 }
+# OneDrive / cloud "online-only" files: opening one downloads it.
+_CLOUD_ONLY_ATTRS = 0x00001000 | 0x00040000 | 0x00400000   # OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+
+
+def is_cloud_only(st) -> bool:
+    return bool(getattr(st, "st_file_attributes", 0) & _CLOUD_ONLY_ATTRS)
+
+
 _EXT_KIND = {ext: kind for kind, exts in KIND_EXTS.items() for ext in exts}
 
 
@@ -316,7 +324,7 @@ class SearchService:
         throttle = max(0, settings["throttle_ms"]) / 1000
 
         # 1. scanning
-        candidates: list[tuple[str, int, float]] = []
+        candidates: list[tuple[str, int, float, bool]] = []
         for root in settings["folders"]:
             if rules.root_problem(root) or not os.path.isdir(root):
                 continue
@@ -338,20 +346,20 @@ class SearchService:
                                 stack.append(e.path)
                         elif e.is_file(follow_symlinks=False) and rules.skip_file(e, excluded) is None:
                             st = e.stat(follow_symlinks=False)
-                            candidates.append((e.path, st.st_size, st.st_mtime))
+                            candidates.append((e.path, st.st_size, st.st_mtime, is_cloud_only(st)))
                     except OSError:
                         continue
                 self.state["total"] = len(candidates)
         self.state.update(phase="reading", total=len(candidates))
 
         # 2. reading
-        for i, (path, size, mtime) in enumerate(candidates):
+        for i, (path, size, mtime, cloud_only) in enumerate(candidates):
             if not self._checkpoint(settings):
                 self.state["state"] = "cancelled"
                 return
             self.state.update(done=i, current=path)
             try:
-                self._index_one(path, size, mtime, run, full, max_bytes, ocr_fn, embedder, settings)
+                self._index_one(path, size, mtime, run, full, max_bytes, ocr_fn, embedder, settings, cloud_only)
             except Exception as exc:  # one bad file never stops the run
                 self.state["failed"] += 1
                 log.warning("indexing %s failed: %s", path, exc)
@@ -382,14 +390,16 @@ class SearchService:
         self.state.update(phase="cleanup", current=None)
         self.state["removed"] = store.remove_unseen(run)
 
-    def _index_one(self, path, size, mtime, run, full, max_bytes, ocr_fn, embedder, settings) -> None:
+    def _index_one(self, path, size, mtime, run, full, max_bytes, ocr_fn, embedder, settings,
+                   cloud_only: bool = False) -> None:
         store = self.store
         row = store.file_row(path)
         name = os.path.basename(path)
         ext = os.path.splitext(name)[1].lower()
         kind = file_kind(path)
         readable = extractors.can_extract(path)
-        retry_for_ocr = row is not None and row["status"] == "ocr_off" and ocr_fn is not None
+        retry_for_ocr = row is not None and ((row["status"] == "ocr_off" and ocr_fn is not None)
+                                             or (row["status"] == "cloud_only" and not cloud_only))
         if row is not None and not full and not retry_for_ocr \
                 and row["size"] == size and abs(row["mtime"] - mtime) < 1e-3:
             store.mark_seen(row["id"], run)
@@ -398,6 +408,12 @@ class SearchService:
 
         common = dict(path=path, name=name, folder=os.path.dirname(path), ext=ext, kind=kind,
                       size=size, mtime=mtime, run=run)
+        if cloud_only and readable:
+            # Reading it would make OneDrive download it: list it by name only.
+            store.upsert_file(**common, hash=None, status="cloud_only", chunks=0, ocr=False,
+                              note="online-only file: not downloaded, found by name only")
+            self.state["added" if row is None else "updated"] += 1
+            return
         if not readable or size > max_bytes:
             store.upsert_file(**common, hash=None, status="too_big" if readable else "name_only",
                               note=f"larger than {settings['max_file_mb']} MB" if readable else "",

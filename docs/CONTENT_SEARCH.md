@@ -103,6 +103,8 @@ next run (and are hidden from results immediately).
   folders, `.ssh`/`.aws` and similar, and secret files such as `.env`,
   `*.pem`, `*.key`, `*.pfx`, `id_rsa*`, `*.kdbx`, `wallet.dat`. These files
   are not even listed by name.
+- **OneDrive online-only files** are found by name but never opened, because
+  opening one would make OneDrive download it.
 - **You can exclude** any folder, set a size limit (default 50 MB per file;
   bigger files are found by name only), and turn OCR or meaning search off.
 - **Deleting:** "Delete index" removes the single index file
