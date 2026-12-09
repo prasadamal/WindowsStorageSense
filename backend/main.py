@@ -128,7 +128,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="WindowsStorageSense API",
+    title="Adukku API",
     version=APP_VERSION,
     lifespan=lifespan,
     # This local-only app does not export traces, metrics or logs.

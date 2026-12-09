@@ -1,10 +1,10 @@
 {
   "name": "windows-storage-sense",
   "version": "3.1.0",
-  "description": "Windows Storage & System Intelligence Utility",
+  "description": "Adukku: find, tidy and protect your files on Windows",
   "main": "electron/main.js",
   "author": {
-    "name": "WindowsStorageSense"
+    "name": "Ariyoo"
   },
   "scripts": {
     "dev": "concurrently \"npm run dev:react\" \"wait-on http://localhost:3000 && npm run dev:electron\"",
@@ -42,8 +42,8 @@
   },
   "build": {
     "appId": "com.windowsstoragesense.app",
-    "productName": "WindowsStorageSense",
-    "copyright": "Copyright \u00a9 2025 WindowsStorageSense",
+    "productName": "Adukku",
+    "copyright": "Copyright \u00a9 2025-2026 Ariyoo",
     "directories": {
       "output": "dist-electron",
       "buildResources": "public"
@@ -89,10 +89,10 @@
       "requestedExecutionLevel": "asInvoker"
     },
     "appx": {
-      "identityName": "Ariyoo.StorageSensePreview",
-      "applicationId": "StorageSense",
+      "identityName": "Ariyoo.AdukkuPreview",
+      "applicationId": "Adukku",
       "publisherDisplayName": "Ariyoo",
-      "displayName": "StorageSense",
+      "displayName": "Adukku",
       "backgroundColor": "#0f172a",
       "languages": [
         "en-US"
@@ -107,7 +107,7 @@
       "installerHeader": "public/icon.ico",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "StorageSense",
+      "shortcutName": "Adukku",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true,
       "menuCategory": "Utilities"

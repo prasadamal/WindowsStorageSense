@@ -1,4 +1,6 @@
-# WindowsStorageSense
+# Adukku
+
+*Adukku* (Malayalam: "arrange neatly") is the app's name from version 3.1 on. It was called WindowsStorageSense; the code repository keeps that name, and your data stays in the same folder.
 
 A modern Windows desktop utility that brings **WinDirStat + Revo Uninstaller + TreeSize + System Monitor** into a single, beautiful application — shipped as a proper NSIS installer like any market-grade software.
 
@@ -16,9 +18,9 @@ A modern Windows desktop utility that brings **WinDirStat + Revo Uninstaller + T
 ### How the EXE works
 
 ```
-WindowsStorageSense-Setup.exe   (NSIS installer)
- └─ installs →  WindowsStorageSense/
-       ├─ WindowsStorageSense.exe      (Electron shell)
+Adukku Setup <version>.exe      (NSIS installer)
+ └─ installs →  Adukku/
+       ├─ Adukku.exe                   (Electron shell)
        └─ resources/
              ├─ app.asar               (React UI)
              └─ backend/              (PyInstaller bundle)
@@ -102,7 +104,7 @@ This will:
 2. Run the backend test suite (skip with `-SkipTests`)
 3. Install Python deps + PyInstaller; compile `backend/dist/main/main.exe`
 4. Install npm deps; build the React app with Vite
-5. Run electron-builder to produce `frontend/dist-electron/WindowsStorageSense Setup 3.1.0.exe`
+5. Run electron-builder to produce `frontend/dist-electron/Adukku Setup 3.1.0.exe`
 
 ### Manual steps
 

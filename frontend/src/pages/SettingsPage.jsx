@@ -74,7 +74,7 @@ export default function SettingsPage() {
     <div className="p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-white">Settings</h1>
-        <p className="text-slate-400 text-sm">Configure StorageSense behavior</p>
+        <p className="text-slate-400 text-sm">Configure how Adukku works</p>
       </div>
 
       <div className="card space-y-6">
@@ -143,7 +143,7 @@ export default function SettingsPage() {
       <div className="card">
         <h2 className="font-semibold text-white mb-2">About</h2>
         <div className="space-y-1 text-sm text-slate-400">
-          <p>WindowsStorageSense v1.0.0</p>
+          <p>Adukku</p>
           <p>Electron + React frontend · Python FastAPI backend · SQLite database</p>
           <p className="text-xs mt-2 text-slate-500">
             All data is processed locally. No file names, paths, or metadata are transmitted externally.

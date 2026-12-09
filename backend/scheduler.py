@@ -56,7 +56,7 @@ def _run_background_scan():
     if total_junk_bytes >= threshold_gb * 1_073_741_824:
         gb = total_junk_bytes / 1_073_741_824
         _send_notification(
-            "WindowsStorageSense",
+            "Adukku",
             f"You have {gb:.1f} GB of cleanable files. Open the app to review them.",
         )
 

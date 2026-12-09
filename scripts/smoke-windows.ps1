@@ -13,7 +13,7 @@ $app = $null
 try {
     $result = Start-Process -FilePath $setup.FullName -ArgumentList '/S', "/D=$install" -Wait -PassThru
     if ($result.ExitCode -ne 0) { throw "Installer returned $($result.ExitCode)" }
-    $appExe = Join-Path $install 'WindowsStorageSense.exe'
+    $appExe = Join-Path $install 'Adukku.exe'
     if (-not (Test-Path $appExe -PathType Leaf)) { throw 'The application was not installed' }
     # Content search: the frozen backend must hold FTS5, PDFium and the meaning
     # model (ONNX Runtime). Windows OCR depends on the runner's language packs,

@@ -26,7 +26,7 @@ export default function useComingUpNotice(ready) {
         if (stopped || !shouldNotify({ summary: data.summary, lastDay, today, enabled: noticesEnabled() })) return;
         if (Notification.permission === 'default') await Notification.requestPermission();
         if (Notification.permission !== 'granted') return;
-        new Notification('StorageSense', { body: notificationText(data.summary), silent: false }); // eslint-disable-line no-new
+        new Notification('Adukku', { body: notificationText(data.summary), silent: false }); // eslint-disable-line no-new
         try { localStorage.setItem(KEY_DAY, today); } catch { /* ignore */ }
       } catch { /* backend not ready: try again later */ }
     };

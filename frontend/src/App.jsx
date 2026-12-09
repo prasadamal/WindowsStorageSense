@@ -114,7 +114,7 @@ function Sidebar({ onCommandPalette }) {
             <HardDrive className="w-4 h-4 text-white" />
           </div>
           <div>
-            <span className="font-bold text-sm text-white tracking-tight">StorageSense</span>
+            <span className="font-bold text-sm text-white tracking-tight">Adukku</span>
             <p className="text-xs text-slate-500 leading-none mt-0.5">v3.0</p>
           </div>
         </div>

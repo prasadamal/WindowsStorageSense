@@ -1,5 +1,5 @@
 /**
- * Electron main process — WindowsStorageSense v3.0
+ * Electron main process — Adukku (formerly WindowsStorageSense) v3
  *
  * Startup sequence:
  *   1. Show splash window immediately (zero perceived wait)
@@ -21,6 +21,11 @@ const fs      = require('fs');
 const crypto  = require('crypto');
 
 const isDev     = process.env.NODE_ENV === 'development';
+
+// The app was renamed to Adukku. Keep the old data folder (onboarding, reading
+// positions, recent files) so the rename does not reset anyone's setup.
+app.setPath('userData', path.join(app.getPath('appData'), 'WindowsStorageSense'));
+app.setName('Adukku');
 const UI_URL    = 'app://viewer/index.html';
 const UI_ROOT   = path.join(__dirname, '..', 'dist');
 
@@ -205,7 +210,7 @@ function waitForBackend(retries = 40, interval = 750) {
               // started (e.g. a copy left running by a crashed session).
               reject(new Error(
                 `Port ${API_PORT} is in use by another program. ` +
-                'Close other copies of StorageSense (check Task Manager for main.exe) and try again.',
+                'Close other copies of Adukku (check Task Manager for main.exe) and try again.',
               ));
             } else {
               retryOrFail('Backend did not authenticate');
@@ -232,7 +237,7 @@ function createMainWindow() {
     height:    820,
     minWidth:  1024,
     minHeight: 680,
-    title: 'WindowsStorageSense',
+    title: 'Adukku',
     backgroundColor: '#0f172a',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -319,11 +324,11 @@ function createTray() {
     : nativeImage.createEmpty();
 
   tray = new Tray(icon);
-  tray.setToolTip('WindowsStorageSense — Storage Intelligence');
+  tray.setToolTip('Adukku — your PC, neatly arranged');
 
   const menu = Menu.buildFromTemplate([
     {
-      label: 'Open WindowsStorageSense',
+      label: 'Open Adukku',
       click: () => { mainWindow.show(); mainWindow.focus(); },
     },
     { type: 'separator' },
@@ -478,9 +483,9 @@ app.whenReady().then(async () => {
     closeSplash();
     const choice = dialog.showMessageBoxSync({
       type:    'error',
-      title:   'StorageSense — Startup Error',
+      title:   'Adukku — Startup Error',
       message: 'The backend failed to start.',
-      detail:  `${err.message}\n\nPlease restart the application. If the problem persists, reinstall StorageSense.`,
+      detail:  `${err.message}\n\nPlease restart the application. If the problem persists, reinstall Adukku.`,
       buttons: ['Restart', 'Quit'],
     });
     if (choice === 0) {

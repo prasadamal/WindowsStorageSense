@@ -8,8 +8,8 @@ Plain-words guide for Amal. Last checked: December 2026. Store rules change, so 
 Every push to `claude/content-search` (and to `main`) builds the app on a Windows machine in GitHub.
 
 1. Open the repository on GitHub → **Actions** → the latest green **Build** run.
-2. Scroll to **Artifacts** and download **WindowsStorageSense-installer**.
-3. Unzip it. Double-click the `Setup` `.exe` inside (named like `WindowsStorageSense Setup 3.1.0.exe`).
+2. Scroll to **Artifacts** and download **Adukku-installer**.
+3. Unzip it. Double-click the `Setup` `.exe` inside (named like `Adukku Setup 3.1.0.exe`).
 
 **B. Build it on your own Windows PC.**
 Install Python 3.11, Node 20 and Git. Then in PowerShell, inside the project folder:
@@ -37,7 +37,7 @@ The installer is not signed yet. Windows SmartScreen shows a blue warning for un
 
 **Before you start**
 
-1. **Pick a new name.** "Windows" and "Storage Sense" are Microsoft names; the Store will likely reject an app called that. Choose your own brand name (for example something under Ariyoo).
+1. **Name: Adukku** (chosen December 2026). Before submitting, check it is free: reserve it in Partner Center, search the trademark register at ipindia.gov.in, and check the .com/.in address.
 2. **Write a privacy policy page** (a simple web page). Say what the app actually does: everything stays on the PC, no data is sent anywhere, the search index can be deleted any time. Store listings need a privacy policy URL.
 3. **Add a licence file** to the repository (we don't have one yet).
 
@@ -51,7 +51,7 @@ The installer is not signed yet. Windows SmartScreen shows a blue warning for un
 6. The Store accepts two kinds of Windows desktop app:
    - **MSIX/AppX package** — the Store signs it for you. **No certificate needed. This is what we use.**
    - **EXE/MSI installer** — must already be signed with a paid certificate from a trusted company, must install silently, and must be hosted at a fixed HTTPS link.
-7. Our Windows build already makes a **preview Store package** (artifact `StorageSense-store-package`, a `.appx` file). To make it the real one:
+7. Our Windows build already makes a **preview Store package** (artifact `Adukku-store-package`, a `.appx` file). To make it the real one:
    - In Partner Center open **Product identity**. Copy three values: *Package/Identity/Name*, *Package/Identity/Publisher* (starts with `CN=`), and *Publisher display name*.
    - On GitHub: **Settings → Secrets and variables → Actions → Variables**, add `STORE_IDENTITY_NAME`, `STORE_PUBLISHER`, `STORE_PUBLISHER_NAME` with those values. (They are not secrets.)
    - Run the build again. The new `.appx` matches your Store identity.
