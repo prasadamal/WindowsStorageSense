@@ -114,6 +114,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Microsoft Store package (MSIX/AppX). The Store signs it on upload, so no
+      # certificate is needed. Until the Store identity is set as repository
+      # variables (STORE_IDENTITY_NAME, STORE_PUBLISHER, STORE_PUBLISHER_NAME),
+      # this builds a preview with placeholder identity: fine for checking the
+      # build, not for uploading.
+      - name: Build Microsoft Store package (preview)
+        working-directory: frontend
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ("${{ vars.STORE_IDENTITY_NAME }}") {
+            $extra += "-c.appx.identityName=${{ vars.STORE_IDENTITY_NAME }}"
+            $extra += "-c.appx.publisher=${{ vars.STORE_PUBLISHER }}"
+            $extra += "-c.appx.publisherDisplayName=${{ vars.STORE_PUBLISHER_NAME }}"
+          }
+          npx electron-builder build --win appx --publish never @extra
+
       - name: Smoke test installed Windows app
         run: ./scripts/smoke-windows.ps1
         timeout-minutes: 5
@@ -127,6 +145,14 @@ jobs:
           path: |
             frontend/dist-electron/*.exe
             frontend/dist-electron/*.yml
+          retention-days: 14
+
+      - name: Upload Microsoft Store package
+        uses: actions/upload-artifact@v4
+        with:
+          name: StorageSense-store-package
+          if-no-files-found: warn
+          path: frontend/dist-electron/*.appx
           retention-days: 14
 
       # ── Create GitHub Release (tags only) ────────────────────────────────────

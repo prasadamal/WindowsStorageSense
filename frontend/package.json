@@ -88,6 +88,16 @@
       "icon": "public/icon.ico",
       "requestedExecutionLevel": "asInvoker"
     },
+    "appx": {
+      "identityName": "Ariyoo.StorageSensePreview",
+      "applicationId": "StorageSense",
+      "publisherDisplayName": "Ariyoo",
+      "displayName": "StorageSense",
+      "backgroundColor": "#0f172a",
+      "languages": [
+        "en-US"
+      ]
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
