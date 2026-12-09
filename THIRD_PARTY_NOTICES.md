@@ -1,7 +1,8 @@
 # Third-party software shipped with this app
 
 The Windows installer bundles the programs below, unmodified, in the
-`resources/tools` folder. The app runs them as separate programs. Exact
+`resources/tools` folder (FFmpeg, 7-Zip) and `resources/models` folder (the
+search model). The app runs them as separate programs. Exact
 versions and download hashes are pinned in `scripts/fetch-tools.py`.
 
 ## FFmpeg 9.1 (ffmpeg.exe, ffprobe.exe)
@@ -31,12 +32,30 @@ versions and download hashes are pinned in `scripts/fetch-tools.py`.
 - Source code: https://www.7-zip.org/download.html and
   https://github.com/ip7z/7zip
 
+## multilingual-e5-small (search "meaning" model)
+
+- Used for: "Find by what's inside" meaning search. Runs on this PC only.
+- Files: `resources/models/multilingual-e5-small/model_quantized.onnx` and
+  `tokenizer.json` (8-bit quantized ONNX export).
+- Authors: Liang Wang, Nan Yang, Xiaolong Huang, Linjun Yang, Rangan
+  Majumder, Furu Wei (Microsoft), "Multilingual E5 Text Embeddings: A
+  Technical Report", 2024. https://huggingface.co/intfloat/multilingual-e5-small
+- ONNX conversion: https://huggingface.co/Xenova/multilingual-e5-small
+  (pinned commit and SHA-256 in `scripts/fetch-tools.py`).
+- License: **MIT**. The tokenizer comes from XLM-RoBERTa (MIT).
+
 ## Python packages bundled in the backend
 
 Pillow (MIT-CMU), pillow-heif (BSD-3-Clause; bundles libheif, LGPL-3.0),
 rawpy (MIT; bundles LibRaw, LGPL-2.1 / CDDL), FastAPI / Starlette (BSD-3),
 uvicorn (BSD-3), pydantic (MIT), psutil (BSD-3), Send2Trash (BSD-3),
 APScheduler (MIT), charset-normalizer (MIT).
+
+For content search: ONNX Runtime (MIT, Microsoft), tokenizers (Apache-2.0,
+Hugging Face), pypdfium2 (Apache-2.0 or BSD-3-Clause; bundles PDFium,
+BSD-3-Clause with Apache-2.0 and other permissive parts), NumPy
+(BSD-3-Clause), and on Windows PyWinRT `winrt-*` packages (MIT), which call
+Windows' built-in OCR engine (part of Windows, not shipped by us).
 
 ## JavaScript packages bundled in the UI
 

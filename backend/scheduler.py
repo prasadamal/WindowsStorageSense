@@ -56,7 +56,7 @@ def _run_background_scan():
     if total_junk_bytes >= threshold_gb * 1_073_741_824:
         gb = total_junk_bytes / 1_073_741_824
         _send_notification(
-            "WindowsStorageSense",
+            "Adukku",
             f"You have {gb:.1f} GB of cleanable files. Open the app to review them.",
         )
 
@@ -180,3 +180,12 @@ def register_windows_task(interval_days: int = 7):
         return {"success": False, "error": str(e)}
     finally:
         xml_path.unlink(missing_ok=True)
+
+
+def add_interval_job(func, hours: float, job_id: str):
+    """Run *func* every *hours* on the shared scheduler (replaces a job with the same id)."""
+    if not HAS_APSCHEDULER or not _scheduler or not _scheduler.running:
+        return False
+    from apscheduler.triggers.interval import IntervalTrigger
+    _scheduler.add_job(func, IntervalTrigger(hours=hours), id=job_id, replace_existing=True)
+    return True

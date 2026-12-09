@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     End-to-end Windows build script for WindowsStorageSense.
-    Produces a single NSIS installer: dist/WindowsStorageSense-Setup.exe
+    Produces a single NSIS installer: frontend/dist-electron/Adukku-Setup-<version>.exe
 
 .DESCRIPTION
     Steps performed:
@@ -90,12 +90,12 @@ if (-not $SkipIcons) {
     Ok "Icons written to frontend/public/"
 }
 
-# -- 1b. Bundled FFmpeg + 7-Zip (pinned, hash-checked) -------------------------
+# -- 1b. Bundled FFmpeg, 7-Zip and search model (pinned, hash-checked) ---------
 
-Step "Fetching bundled FFmpeg and 7-Zip"
+Step "Fetching bundled FFmpeg, 7-Zip and the search model"
 python "$ScriptsDir\fetch-tools.py"
-if ($LASTEXITCODE -ne 0) { Die "Fetching FFmpeg / 7-Zip failed." }
-Ok "Tools ready in backend/tools/"
+if ($LASTEXITCODE -ne 0) { Die "Fetching FFmpeg / 7-Zip / search model failed." }
+Ok "Tools ready in backend/tools/, search model in backend/models/"
 
 # -- 2. Backend tests -----------------------------------------------------------
 

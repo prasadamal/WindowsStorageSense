@@ -157,7 +157,7 @@ export default function JunkCleaner() {
                   <p className="text-xs text-slate-400 mt-0.5 truncate">{c.paths?.join(', ')}</p>
                   {(c.note || (c.requires_admin && !c.can_clean)) && (
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {c.requires_admin && !c.can_clean && c.deletable ? 'Run StorageSense as administrator to clean this. ' : ''}
+                      {c.requires_admin && !c.can_clean && c.deletable ? 'Run Adukku as administrator to clean this. ' : ''}
                       {c.note}
                     </p>
                   )}

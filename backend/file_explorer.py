@@ -13,34 +13,65 @@ from datetime import datetime
 
 from safety import check_destination, check_modifiable, normalize, validate_file_name
 from trash import trash_paths
+from private_area import is_private
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
+# Windows file attribute bits (os.stat_result.st_file_attributes)
+ATTR_READONLY = 0x1
+ATTR_HIDDEN = 0x2
+ATTR_SYSTEM = 0x4
+ATTR_OFFLINE = 0x1000
+ATTR_PINNED = 0x80000
+ATTR_UNPINNED = 0x100000
+ATTR_RECALL_ON_OPEN = 0x40000
+ATTR_RECALL_ON_DATA_ACCESS = 0x400000
+
+
+def cloud_state(attrs: int) -> str | None:
+    """'online' for OneDrive/cloud files that are not on this PC, 'pinned' for
+    "always keep on this device". None for ordinary files."""
+    if attrs & (ATTR_RECALL_ON_DATA_ACCESS | ATTR_RECALL_ON_OPEN | ATTR_OFFLINE):
+        return "online"
+    if attrs & ATTR_PINNED:
+        return "pinned"
+    return None
+
+
+def _entry_dict(name: str, full: str, is_dir: bool, st, is_link: bool = False) -> dict:
+    attrs = getattr(st, "st_file_attributes", 0) if st is not None else 0
+    ext = "" if is_dir else os.path.splitext(name)[1].lower()
+    return {
+        "name": name,
+        "path": full,
+        "is_dir": is_dir,
+        "size_bytes": 0 if (is_dir or st is None) else st.st_size,
+        "modified": datetime.fromtimestamp(st.st_mtime).isoformat() if st is not None else "",
+        "created": datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).isoformat() if st is not None else "",
+        "extension": ext,
+        "icon": _icon_for(pathlib.Path(full), is_dir, ext),
+        "hidden": bool(attrs & ATTR_HIDDEN) or name.startswith("."),
+        "system": bool(attrs & ATTR_SYSTEM),
+        "readonly": bool(attrs & ATTR_READONLY),
+        "cloud": cloud_state(attrs),
+        "link": is_link,
+    }
+
+
 def _format_entry(path: pathlib.Path) -> dict:
     """Return a normalised dict describing a single filesystem entry."""
     try:
-        stat = path.stat()
-        is_dir = path.is_dir()
-        size = 0 if is_dir else stat.st_size
-        modified = datetime.fromtimestamp(stat.st_mtime).isoformat()
+        st = path.stat()
     except (PermissionError, OSError):
+        st = None
+    try:
         is_dir = path.is_dir()
-        size = 0
-        modified = ""
-
-    ext = "" if is_dir else path.suffix.lower()
-    return {
-        "name": path.name,
-        "path": str(path),
-        "is_dir": is_dir,
-        "size_bytes": size,
-        "modified": modified,
-        "extension": ext,
-        "icon": _icon_for(path, is_dir, ext),
-    }
+    except OSError:
+        is_dir = False
+    return _entry_dict(path.name or str(path), str(path), is_dir, st, path.is_symlink())
 
 
 def _icon_for(path: pathlib.Path, is_dir: bool, ext: str) -> str:
@@ -75,14 +106,23 @@ def list_directory(path: str, show_hidden: bool = False) -> dict:
         raise NotADirectoryError(f"Not a directory: {path}")
 
     entries = []
+    hidden_count = 0
     try:
-        children = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
-        for child in children:
-            if not show_hidden and child.name.startswith("."):
-                continue
-            entries.append(_format_entry(child))
+        with os.scandir(p) as it:
+            for de in it:
+                try:
+                    is_dir = de.is_dir()
+                    st = de.stat()
+                except OSError:
+                    is_dir, st = False, None
+                entry = _entry_dict(de.name, de.path, is_dir, st, de.is_symlink())
+                if not show_hidden and (entry["hidden"] or entry["system"]):
+                    hidden_count += 1
+                    continue
+                entries.append(entry)
     except PermissionError:
-        pass
+        raise PermissionError(f"Windows did not allow opening {path}")
+    entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
 
     # Build breadcrumbs (from root → current)
     breadcrumbs = []
@@ -100,6 +140,8 @@ def list_directory(path: str, show_hidden: bool = False) -> dict:
         "breadcrumbs": breadcrumbs,
         "parent": str(p.parent) if p.parent != p else None,
         "total": len(entries),
+        "hidden_count": hidden_count,
+        "private": is_private(str(p)),
     }
 
 

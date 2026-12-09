@@ -48,6 +48,8 @@ from scheduler import start_scheduler, stop_scheduler, register_windows_task
 from safety import LIBRARY_FOLDERS, user_home
 from trash import trash_paths
 import file_explorer as fe
+import explorer_ops
+from explorer_api import router as explorer_router
 import media_organizer as mo
 import quick_transfer as qt
 import smart_optimizer as so
@@ -58,6 +60,10 @@ import report_exporter as re_
 from auth import TOKEN_HEADER, TokenAuthMiddleware, token_ok
 from viewer_api import router as viewer_router
 from archive_api import router as archive_router
+import content_search.api as content_search
+from home_api import router as home_router
+from organiser.api import router as organiser_router
+from papers_backup import router as backup_router
 
 APP_VERSION = "3.1.0"
 logger = logging.getLogger("storageSense")
@@ -68,6 +74,7 @@ logger = logging.getLogger("storageSense")
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 ALLOWED_ORIGINS = [
+    "app://viewer",            # packaged Electron UI
     "file://",                 # packaged Electron app (file:// pages)
     "null",                    # some Chromium versions send this for file://
     "http://localhost:3000",   # Vite dev server
@@ -116,14 +123,18 @@ async def lifespan(app: FastAPI):
     init_db()
     mark_interrupted_sessions()
     start_scheduler()
+    content_search.startup()
     yield
+    content_search.shutdown()
     stop_scheduler()
 
 
 app = FastAPI(
-    title="WindowsStorageSense API",
+    title="Adukku API",
     version=APP_VERSION,
     lifespan=lifespan,
+    # This local-only app does not export traces, metrics or logs.
+    telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -145,6 +156,11 @@ app.add_middleware(
 )
 app.include_router(viewer_router)
 app.include_router(archive_router)
+app.include_router(content_search.router)
+app.include_router(home_router)
+app.include_router(organiser_router)
+app.include_router(backup_router)
+app.include_router(explorer_router)
 
 
 # ---------------------------------------------------------------------------
@@ -660,7 +676,9 @@ def api_quick_access():
 @app.post("/explorer/folder")
 def api_create_folder(req: CreateFolderRequest):
     try:
-        return fe.create_folder(req.parent_path, req.name)
+        made = fe.create_folder(req.parent_path, req.name)
+        explorer_ops.record_undo("new_folder", f"New folder {req.name}", path=made["path"])
+        return made
     except (PermissionError, FileExistsError) as e:
         raise HTTPException(403, str(e))
     except FileNotFoundError as e:
@@ -670,7 +688,7 @@ def api_create_folder(req: CreateFolderRequest):
 @app.post("/explorer/rename")
 def api_rename(req: RenameRequest):
     try:
-        return fe.rename_item(req.path, req.new_name)
+        return fe._format_entry(Path(explorer_ops.rename_with_undo(req.path, req.new_name)))
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except FileNotFoundError as e:
@@ -689,7 +707,12 @@ def api_copy(req: CopyRequest):
 
 @app.post("/explorer/delete")
 def api_explorer_delete(req: DeleteItemsRequest):
-    return fe.delete_items(req.paths, dry_run=req.dry_run)
+    result = fe.delete_items(req.paths, dry_run=req.dry_run)
+    if not req.dry_run and result["deleted"]:
+        n = len(result["deleted"])
+        explorer_ops.record_undo("delete", f"Delete of {n} item{'s' if n != 1 else ''}",
+                                 paths=list(result["deleted"]))
+    return result
 
 
 @app.post("/explorer/open")
@@ -704,7 +727,11 @@ def api_open_in_explorer(req: OpenFileRequest):
 
 @app.get("/explorer/search")
 def api_explorer_search(root_path: str, query: str, limit: int = 200):
-    return {"results": fe.search_files(root_path, query, limit)}
+    # Fast path: answer from the search index when it covers this folder.
+    hits = content_search.fast_explorer_search(root_path, query, limit)
+    if hits is not None:
+        return {"results": [fe._format_entry(Path(p)) for p in hits], "source": "index"}
+    return {"results": fe.search_files(root_path, query, limit), "source": "disk"}
 
 
 # ---------------------------------------------------------------------------
@@ -953,6 +980,8 @@ def api_invalidate_cache():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--background-scan", action="store_true")
+    parser.add_argument("--self-check", metavar="OUT_JSON",
+                        help="check the bundled search components, write JSON, exit")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
@@ -977,7 +1006,11 @@ if __name__ == "__main__":
     )
     logger.info("Backend %s starting — log: %s", APP_VERSION, log_file)
 
-    if args.background_scan:
+    if args.self_check:
+        from content_search.selfcheck import run_self_check
+        results = run_self_check(args.self_check)
+        sys.exit(0 if all(r["ok"] for r in results.values()) else 1)
+    elif args.background_scan:
         # Called by Task Scheduler
         init_db()
         from scheduler import _run_background_scan

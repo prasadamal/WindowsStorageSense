@@ -52,3 +52,4 @@ npm-debug.log*
 # Bundled third-party tools (fetched by scripts/fetch-tools.py)
 backend/tools/
 .tools-cache/
+backend/models/

@@ -1,0 +1,626 @@
+"""
+File browser operations that need more than one request: copy and move with
+progress, pause and cancel; a choice when names clash; and undo.
+
+Safety rules (same as the rest of the app):
+* nothing is ever overwritten in place: "Replace" first sends the existing
+  item to the Recycle Bin, so it can be restored;
+* a copy is written to a temporary "<name>.adukku-part" file and only renamed
+  into place when complete; a cancelled copy leaves no half files;
+* a move between drives deletes the original only after the copy has been
+  checked byte for byte;
+* links and junctions inside folders are not followed (they can loop or point
+  into system folders); they are reported as skipped.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import os
+import shutil
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+from safety import check_destination, check_modifiable, normalize, validate_file_name
+from trash import trash_paths
+
+PART = ".adukku-part"
+CHUNK = 4 << 20
+CONFLICT_POLICIES = ("replace", "skip", "keep_both")
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _same_place(a: str, b: str) -> bool:
+    return normalize(a) == normalize(b)
+
+
+def _inside(child: str, parent: str) -> bool:
+    c, p = normalize(child), normalize(parent)
+    return c == p or c.startswith(p.rstrip("\\") + "\\")
+
+
+def unique_name(folder: str, name: str, is_dir: bool) -> str:
+    stem, suffix = (name, "") if is_dir else os.path.splitext(name)
+    candidate, n = name, 1
+    while os.path.lexists(os.path.join(folder, candidate)):
+        candidate = f"{stem} ({n}){suffix}"
+        n += 1
+    return candidate
+
+
+def same_volume(src: str, dst_dir: str) -> bool:
+    probe = dst_dir
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return False
+        probe = parent
+    try:
+        return os.stat(src).st_dev == os.stat(probe).st_dev
+    except OSError:
+        return False
+
+
+def _hash(path: str) -> str:
+    h = hashlib.blake2b(digest_size=20)
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(CHUNK), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def is_link(path: str) -> bool:
+    """Symlink or folder junction (Python 3.11's islink misses junctions)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return os.path.islink(path) or getattr(st, "st_reparse_tag", 0) == 0xA0000003
+
+
+def walk(top: str):
+    """os.walk that never steps into links or junctions."""
+    for dirpath, dirs, names in os.walk(top):
+        dirs[:] = [d for d in dirs if not is_link(os.path.join(dirpath, d))]
+        yield dirpath, dirs, names
+
+
+def _tree_size(path: str) -> tuple[int, int]:
+    """(bytes, files) under *path*, not following links."""
+    if not os.path.isdir(path) or is_link(path):
+        try:
+            return os.lstat(path).st_size, 1
+        except OSError:
+            return 0, 1
+    total = files = 0
+    for dirpath, _dirs, names in walk(path):
+        for n in names:
+            try:
+                total += os.lstat(os.path.join(dirpath, n)).st_size
+            except OSError:
+                pass
+            files += 1
+    return total, files
+
+
+# ---------------------------------------------------------------------------
+# Planning: what would happen, and which names clash
+# ---------------------------------------------------------------------------
+
+def plan_transfer(paths: list[str], destination: str, mode: str) -> dict:
+    if mode not in ("copy", "move"):
+        raise ValueError("mode must be copy or move")
+    problems, items, conflicts = [], [], []
+    reason = check_destination(destination)
+    if reason or not os.path.isdir(destination):
+        return {"items": [], "conflicts": [], "problems": [f"{destination}: {reason or 'not a folder'}"]}
+    for src in dict.fromkeys(p for p in paths if p):
+        if not os.path.lexists(src):
+            problems.append(f"{src}: no longer exists")
+            continue
+        if mode == "move":
+            reason = check_modifiable(src)
+            if reason:
+                problems.append(f"{src}: {reason}")
+                continue
+        if os.path.isdir(src) and _inside(destination, src):
+            problems.append(f"{src}: cannot put a folder inside itself")
+            continue
+        name = os.path.basename(src.rstrip("\\/")) or src
+        target = os.path.join(destination, name)
+        same_folder = _same_place(os.path.dirname(src.rstrip("\\/")), destination)
+        if mode == "move" and same_folder:
+            continue  # already there
+        clash = os.path.lexists(target) and not same_folder
+        item = {"src": src, "name": name, "is_dir": os.path.isdir(src), "conflict": clash,
+                "same_folder": same_folder}
+        if clash:
+            conflicts.append({"name": name, "src": src, "target": target,
+                              "src_is_dir": item["is_dir"], "target_is_dir": os.path.isdir(target)})
+        items.append(item)
+    return {"items": items, "conflicts": conflicts, "problems": problems}
+
+
+# ---------------------------------------------------------------------------
+# Undo
+# ---------------------------------------------------------------------------
+
+_undo_lock = threading.Lock()
+_undo: list[dict] = []
+UNDO_LIMIT = 50
+
+
+def record_undo(kind: str, label: str, **data) -> None:
+    with _undo_lock:
+        _undo.append({"kind": kind, "label": label, "at": time.time(), **data})
+        del _undo[:-UNDO_LIMIT]
+
+
+def last_undo() -> Optional[dict]:
+    with _undo_lock:
+        return dict(_undo[-1]) if _undo else None
+
+
+def clear_undo() -> None:
+    with _undo_lock:
+        _undo.clear()
+
+
+def undo_last(restore_from_bin=None) -> dict:
+    """Reverse the most recent change. ``restore_from_bin(paths, since)`` is used
+    to bring back deleted items (the Recycle Bin module provides it)."""
+    with _undo_lock:
+        if not _undo:
+            return {"undone": None, "errors": ["Nothing to undo"]}
+        op = _undo.pop()
+    errors: list[str] = []
+    kind = op["kind"]
+    if kind == "rename":
+        new, old = op["new"], op["old"]
+        if os.path.lexists(old):
+            errors.append(f"{os.path.basename(old)} already exists, so the name was not changed back")
+        elif not os.path.lexists(new):
+            errors.append(f"{os.path.basename(new)} is no longer there")
+        else:
+            os.rename(new, old)
+    elif kind == "new_folder":
+        path = op["path"]
+        try:
+            os.rmdir(path)  # only if still empty
+        except OSError:
+            errors.append(f"{os.path.basename(path)} is not empty any more, so it was kept")
+    elif kind == "copy":
+        res = trash_paths([p for p in op["created"] if os.path.lexists(p)])
+        errors += res["skipped"] + res["errors"]
+    elif kind == "move":
+        for original, now in op["moves"]:
+            if not os.path.lexists(now):
+                errors.append(f"{os.path.basename(now)} is no longer there")
+                continue
+            if os.path.lexists(original):
+                errors.append(f"{os.path.basename(original)} already exists in the old folder")
+                continue
+            try:
+                os.makedirs(os.path.dirname(original), exist_ok=True)
+                if same_volume(now, os.path.dirname(original)):
+                    os.rename(now, original)
+                else:
+                    _verified_move(now, original)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{os.path.basename(now)}: {exc}")
+    elif kind == "delete":
+        if restore_from_bin is None:
+            errors.append("Open the Recycle Bin to restore these")
+        else:
+            res = restore_from_bin(op["paths"], op["at"] - 5)
+            errors += res.get("errors", [])
+    return {"undone": op["label"], "errors": errors}
+
+
+def _verified_move(src: str, dst: str) -> None:
+    """Used by undo for cross-drive moves back."""
+    tmp = dst + PART
+    if os.path.isdir(src):
+        shutil.copytree(src, tmp, symlinks=True)
+        for dirpath, _d, names in walk(src):
+            rel = os.path.relpath(dirpath, src)
+            for n in names:
+                a, b = os.path.join(dirpath, n), os.path.join(tmp, rel, n)
+                if os.path.islink(a):
+                    continue
+                if _hash(a) != _hash(b):
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    raise OSError(f"the copy of {n} did not match")
+        os.rename(tmp, dst)
+        shutil.rmtree(src)
+    else:
+        shutil.copy2(src, tmp)
+        if _hash(src) != _hash(tmp):
+            os.remove(tmp)
+            raise OSError("the copy did not match")
+        os.rename(tmp, dst)
+        os.remove(src)
+
+
+# ---------------------------------------------------------------------------
+# Transfer jobs
+# ---------------------------------------------------------------------------
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass
+class TransferJob:
+    id: int
+    mode: str
+    paths: list
+    destination: str
+    conflict: str
+    state: str = "preparing"  # preparing, running, paused, done, cancelled, failed
+    total_bytes: int = 0
+    done_bytes: int = 0
+    total_files: int = 0
+    done_files: int = 0
+    current: str = ""
+    started: float = field(default_factory=time.time)
+    finished: Optional[float] = None
+    errors: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    replaced: list = field(default_factory=list)
+    created: list = field(default_factory=list)
+    moves: list = field(default_factory=list)
+    _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    _run: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def public(self) -> dict:
+        elapsed = max(0.001, (self.finished or time.time()) - self.started)
+        speed = self.done_bytes / elapsed
+        left = (self.total_bytes - self.done_bytes) / speed if speed > 0 and self.state == "running" else None
+        return {
+            "id": self.id, "mode": self.mode, "destination": self.destination, "state": self.state,
+            "total_bytes": self.total_bytes, "done_bytes": self.done_bytes,
+            "total_files": self.total_files, "done_files": self.done_files,
+            "current": self.current, "count": len(self.paths),
+            "bytes_per_second": round(speed), "seconds_left": round(left) if left is not None else None,
+            "errors": self.errors[-50:], "skipped": self.skipped[-50:], "replaced": self.replaced[-50:],
+            "error_count": len(self.errors), "skipped_count": len(self.skipped),
+            "started": self.started, "finished": self.finished,
+        }
+
+    # -- control ---------------------------------------------------------
+    def _checkpoint(self) -> None:
+        if self._cancel.is_set():
+            raise Cancelled()
+        if not self._run.is_set():
+            self.state = "paused"
+            while not self._run.wait(0.2):
+                if self._cancel.is_set():
+                    raise Cancelled()
+            self.state = "running"
+
+    # -- copying ---------------------------------------------------------
+    def _copy_file(self, src: str, dst: str) -> None:
+        tmp = dst + PART
+        self.current = os.path.basename(src)
+        try:
+            with open(src, "rb") as fin, open(tmp, "wb") as fout:
+                while True:
+                    self._checkpoint()
+                    block = fin.read(CHUNK)
+                    if not block:
+                        break
+                    fout.write(block)
+                    self.done_bytes += len(block)
+            shutil.copystat(src, tmp)
+            if os.path.lexists(dst):
+                raise OSError("an item with that name appeared in the destination")
+            os.rename(tmp, dst)
+        except BaseException:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            raise
+        self.done_files += 1
+
+    def _make_room(self, target: str) -> None:
+        """Send the item that is in the way to the Recycle Bin (Replace)."""
+        res = trash_paths([target])
+        if res["paths"]:
+            self.replaced.append(target)
+            return
+        reason = (res["skipped"] + res["errors"] or [f"{target}: could not be replaced"])[0]
+        raise OSError(reason)
+
+    def _copy_tree(self, src: str, dst: str, merge: bool) -> None:
+        if not os.path.isdir(dst):
+            os.makedirs(dst)
+        for entry in sorted(os.scandir(src), key=lambda e: e.name.lower()):
+            self._checkpoint()
+            s, d = entry.path, os.path.join(dst, entry.name)
+            if entry.is_symlink() or _is_junction(entry):
+                self.skipped.append(f"{s}: link or junction, not followed")
+                continue
+            try:
+                if entry.is_dir():
+                    if os.path.lexists(d) and not os.path.isdir(d):
+                        if not self._resolve_clash(s, d, merge):
+                            continue
+                    self._copy_tree(s, d, merge)
+                else:
+                    if os.path.lexists(d):
+                        if not self._resolve_clash(s, d, merge):
+                            continue
+                    self._copy_file(s, d)
+            except Cancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self.errors.append(f"{s}: {exc}")
+        shutil.copystat(src, dst)
+
+    def _resolve_clash(self, src: str, dst: str, merge: bool) -> bool:
+        """Inside a merge: True to go ahead (old item recycled), False to skip."""
+        if self.conflict == "skip":
+            self.skipped.append(f"{src}: already exists in the destination")
+            size, n = _tree_size(src)
+            self.done_files += n
+            self.done_bytes += size
+            return False
+        self._make_room(dst)
+        return True
+
+    # -- the job ---------------------------------------------------------
+    def run(self) -> None:
+        self._run.set()
+        try:
+            plan = plan_transfer(self.paths, self.destination, self.mode)
+            self.errors += plan["problems"]
+            sizes = {i["src"]: _tree_size(i["src"]) for i in plan["items"]}
+            self.total_bytes = sum(b for b, _ in sizes.values())
+            self.total_files = sum(n for _, n in sizes.values())
+            self.state = "running"
+            for item in plan["items"]:
+                self._checkpoint()
+                try:
+                    self._one(item, sizes[item["src"]])
+                except Cancelled:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    self.errors.append(f"{item['src']}: {exc}")
+            self.state = "done"
+        except Cancelled:
+            self.state = "cancelled"
+        except Exception as exc:  # noqa: BLE001
+            self.errors.append(str(exc))
+            self.state = "failed"
+        finally:
+            self.current = ""
+            self.finished = time.time()
+            self._record()
+
+    def _one(self, item: dict, size: tuple[int, int]) -> None:
+        src, name, is_dir = item["src"], item["name"], item["is_dir"]
+        target = os.path.join(self.destination, name)
+        merge = False
+        if item["same_folder"]:  # copy into the same folder: always a new name
+            target = os.path.join(self.destination, unique_name(self.destination, name, is_dir))
+        elif os.path.lexists(target):
+            if self.conflict == "skip":
+                self.skipped.append(f"{src}: already exists in the destination")
+                self.done_bytes += size[0]
+                self.done_files += size[1]
+                return
+            if self.conflict == "keep_both":
+                target = os.path.join(self.destination, unique_name(self.destination, name, is_dir))
+            elif is_dir and os.path.isdir(target):
+                merge = True  # Replace on folders merges, like File Explorer
+            else:
+                self._make_room(target)
+
+        if self.mode == "move" and not merge and same_volume(src, self.destination):
+            self.current = name
+            os.rename(src, target)  # instant on the same drive
+            self.done_bytes += size[0]
+            self.done_files += size[1]
+            self.moves.append((src, target))
+            return
+
+        if is_dir:
+            self._copy_tree(src, target, merge)
+        else:
+            self._copy_file(src, target)
+
+        if self.mode == "copy":
+            if not merge:
+                self.created.append(target)
+            return
+        # Move across drives (or a merge): delete originals only after checking.
+        self._remove_verified(src, target)
+        if not merge:
+            self.moves.append((src, target))
+
+    def _remove_verified(self, src: str, target: str) -> None:
+        self.current = "Checking " + os.path.basename(src)
+        if os.path.isdir(src):
+            for dirpath, dirs, names in reversed(list(walk(src))):
+                rel = os.path.relpath(dirpath, src)
+                for n in names:
+                    a, b = os.path.join(dirpath, n), os.path.join(target, rel, n)
+                    if os.path.islink(a) or not os.path.exists(b):
+                        continue
+                    self._checkpoint()
+                    if os.path.getsize(a) == os.path.getsize(b) and _hash(a) == _hash(b):
+                        os.remove(a)
+                    else:
+                        self.errors.append(f"{a}: the copy did not match, so the original was kept")
+                for d in dirs:
+                    try:
+                        os.rmdir(os.path.join(dirpath, d))
+                    except OSError:
+                        pass
+            try:
+                os.rmdir(src)
+            except OSError:
+                pass  # something was kept (skipped, link, mismatch)
+        else:
+            if os.path.getsize(src) == os.path.getsize(target) and _hash(src) == _hash(target):
+                os.remove(src)
+            else:
+                self.errors.append(f"{src}: the copy did not match, so the original was kept")
+
+    def _record(self) -> None:
+        n = len(self.paths)
+        what = f"{n} item{'s' if n != 1 else ''}"
+        if self.mode == "copy" and self.created:
+            record_undo("copy", f"Copy of {what}", created=list(self.created))
+        elif self.mode == "move" and self.moves:
+            record_undo("move", f"Move of {what}", moves=list(self.moves))
+
+
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+
+
+def _is_junction(entry: os.DirEntry) -> bool:
+    """Folder junctions only. Other reparse points (OneDrive files, dedup) are
+    ordinary files to copy, so they must not be caught here."""
+    try:
+        if not entry.is_dir(follow_symlinks=False):
+            return False
+        return getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) == IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
+
+
+_jobs: dict[int, TransferJob] = {}
+_ids = itertools.count(1)
+_jobs_lock = threading.Lock()
+
+
+def start_transfer(paths: list[str], destination: str, mode: str, conflict: str = "keep_both",
+                   wait: bool = False) -> dict:
+    if mode not in ("copy", "move"):
+        raise ValueError("mode must be copy or move")
+    if conflict not in CONFLICT_POLICIES:
+        raise ValueError("conflict must be replace, skip or keep_both")
+    job = TransferJob(next(_ids), mode, list(paths), destination, conflict)
+    with _jobs_lock:
+        _jobs[job.id] = job
+        finished = [j for j in _jobs.values() if j.finished and time.time() - j.finished > 3600]
+        for j in finished:
+            _jobs.pop(j.id, None)
+    if wait:
+        job.run()
+    else:
+        threading.Thread(target=job.run, name=f"transfer-{job.id}", daemon=True).start()
+    return job.public()
+
+
+def get_job(job_id: int) -> Optional[TransferJob]:
+    return _jobs.get(job_id)
+
+
+def list_jobs() -> list[dict]:
+    return [j.public() for j in sorted(_jobs.values(), key=lambda j: -j.id)]
+
+
+def control(job_id: int, action: str) -> dict:
+    job = _jobs.get(job_id)
+    if not job:
+        raise KeyError(job_id)
+    if action == "pause":
+        job._run.clear()
+    elif action == "resume":
+        job._run.set()
+    elif action == "cancel":
+        job._cancel.set()
+        job._run.set()
+    else:
+        raise ValueError(action)
+    return job.public()
+
+
+# ---------------------------------------------------------------------------
+# Rename / new folder with undo
+# ---------------------------------------------------------------------------
+
+def rename_with_undo(path: str, new_name: str) -> str:
+    reason = validate_file_name(new_name) or check_modifiable(path)
+    if reason:
+        raise PermissionError(f"Cannot rename: {reason}")
+    if not os.path.lexists(path):
+        raise FileNotFoundError(path)
+    new_path = os.path.join(os.path.dirname(path), new_name)
+    if os.path.lexists(new_path) and not _same_place(new_path, path):
+        raise PermissionError(f"Cannot rename: '{new_name}' already exists")
+    os.rename(path, new_path)
+    record_undo("rename", f"Rename to {new_name}", old=path, new=new_path)
+    return new_path
+
+
+# ---------------------------------------------------------------------------
+# Properties
+# ---------------------------------------------------------------------------
+
+TYPE_NAMES = {
+    ".pdf": "PDF document", ".docx": "Word document", ".doc": "Word document",
+    ".xlsx": "Excel workbook", ".xls": "Excel workbook", ".pptx": "PowerPoint presentation",
+    ".txt": "Text file", ".csv": "Spreadsheet (CSV)", ".jpg": "JPEG image", ".jpeg": "JPEG image",
+    ".png": "PNG image", ".heic": "HEIC photo", ".gif": "GIF image", ".webp": "WebP image",
+    ".mp4": "MP4 video", ".mkv": "MKV video", ".mov": "QuickTime video", ".mp3": "MP3 audio",
+    ".zip": "Zip archive", ".7z": "7-Zip archive", ".rar": "RAR archive", ".exe": "Program",
+    ".msi": "Installer package", ".lnk": "Shortcut", ".iso": "Disc image",
+}
+
+
+def properties(path: str, time_budget: float = 3.0) -> dict:
+    if not os.path.lexists(path):
+        raise FileNotFoundError(path)
+    st = os.lstat(path)
+    attrs = getattr(st, "st_file_attributes", 0)
+    is_dir = os.path.isdir(path)
+    ext = "" if is_dir else os.path.splitext(path)[1].lower()
+    from file_explorer import cloud_state
+
+    info = {
+        "name": os.path.basename(path.rstrip("\\/")) or path,
+        "path": path,
+        "location": os.path.dirname(path.rstrip("\\/")),
+        "is_dir": is_dir,
+        "type": "Folder" if is_dir else TYPE_NAMES.get(ext, f"{ext[1:].upper()} file" if ext else "File"),
+        "size_bytes": 0 if is_dir else st.st_size,
+        "created": getattr(st, "st_birthtime", st.st_ctime),
+        "modified": st.st_mtime,
+        "accessed": st.st_atime,
+        "readonly": bool(attrs & 0x1) or not os.access(path, os.W_OK),
+        "hidden": bool(attrs & 0x2) or os.path.basename(path).startswith("."),
+        "system": bool(attrs & 0x4),
+        "compressed": bool(attrs & 0x800),
+        "encrypted": bool(attrs & 0x4000),
+        "cloud": cloud_state(attrs),
+        "protected": check_modifiable(path) is not None,
+    }
+    if is_dir:
+        deadline = time.monotonic() + time_budget
+        total = files = folders = 0
+        complete = True
+        for dirpath, dirs, names in walk(path):
+            folders += len(dirs)
+            for n in names:
+                try:
+                    total += os.lstat(os.path.join(dirpath, n)).st_size
+                except OSError:
+                    pass
+            files += len(names)
+            if time.monotonic() > deadline:
+                complete = False
+                break
+        info.update(size_bytes=total, files=files, folders=folders, size_complete=complete)
+    return info

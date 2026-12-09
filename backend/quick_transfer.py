@@ -70,7 +70,7 @@ class _ShareHandler(BaseHTTPRequestHandler):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>StorageSense · Quick Transfer</title>
+  <title>Adukku · Quick Transfer</title>
   <style>
     body {{ font-family: system-ui, sans-serif; max-width: 540px;
             margin: 48px auto; padding: 0 16px; color: #e2e8f0;
@@ -85,7 +85,7 @@ class _ShareHandler(BaseHTTPRequestHandler):
   </style>
 </head>
 <body>
-  <h1>📁 StorageSense Quick Transfer</h1>
+  <h1>📁 Adukku Quick Transfer</h1>
   <p>Tap a file to download it to your device.</p>
   <ul>{items}</ul>
   <footer>This share is temporary and will stop when the sender closes it.</footer>

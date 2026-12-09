@@ -8,7 +8,9 @@ Run from the `backend/` directory:
 Output: backend/dist/main/main.exe  (one-directory bundle)
 """
 
-from PyInstaller.utils.hooks import collect_dynamic_libs
+import sys
+
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 block_cipher = None
 
@@ -16,8 +18,14 @@ a = Analysis(
     ['main.py'],
     pathex=['.'],
     # Native libraries shipped inside these wheels (libheif, LibRaw).
-    binaries=collect_dynamic_libs('pillow_heif') + collect_dynamic_libs('rawpy'),
-    datas=[],
+    # Content search: ONNX Runtime and PDFium DLLs. (The meaning model itself is
+    # not frozen in: the installer ships it next to the backend in
+    # resources/models, see frontend/package.json.)
+    binaries=collect_dynamic_libs('pillow_heif') + collect_dynamic_libs('rawpy')
+    + collect_dynamic_libs('onnxruntime') + collect_dynamic_libs('pypdfium2_raw'),
+    # pypdfium2 reads version.json files at import. PyWinRT's projections are
+    # data files too; winrt-runtime ships its own PyInstaller hook for them.
+    datas=collect_data_files('pypdfium2') + collect_data_files('pypdfium2_raw'),
     hiddenimports=[
         # uvicorn internals not auto-detected
         'uvicorn.logging',
@@ -56,6 +64,13 @@ a = Analysis(
         'send2trash',
         # Viewers
         'PIL', 'pillow_heif', 'rawpy', 'numpy', 'charset_normalizer',
+        # Content search
+        'content_search', 'content_search.api', 'content_search.selfcheck',
+        'onnxruntime', 'onnxruntime.capi.onnxruntime_pybind11_state', 'tokenizers',
+        'pypdfium2', 'pypdfium2_raw',
+        *(['winrt.runtime', 'winrt.system', 'winrt.windows.media.ocr', 'winrt.windows.graphics.imaging',
+           'winrt.windows.storage.streams', 'winrt.windows.globalization', 'winrt.windows.foundation',
+           'winrt.windows.foundation.collections'] if sys.platform == 'win32' else []),
         # APScheduler
         'apscheduler',
         'apscheduler.schedulers',

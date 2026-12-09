@@ -1,6 +1,6 @@
 WINDOWSSTORAGESENSE — PROMPT ME
 ================================
-Last updated: 23 November 2026. Founder: Amal Prasad (company Ariyoo).
+Last updated: 8 December 2026. Founder: Amal Prasad (company Ariyoo).
 Status: OPEN-SOURCE IT UNDER A NEW NAME, OR LEAVE IT.
 
 THE IDEA
@@ -33,6 +33,28 @@ Done:
 - smartnotes/ removed; dependencies updated (Python 3.11+ now required); README made accurate.
 Still open (needs a decision): new name; cut to 5 features; tag a release; winget; Electron 30 is
 end-of-life (upgrade); code-signing.
+
+PROGRESS (8 Dec 2026, branch claude/content-search, built on draft PR #17, not merged)
+New feature: "Find by what's inside". Search files by contents and meaning, fully on the PC.
+- Gap confirmed: Windows' meaning search needs a Copilot+ PC (NPU); Everything/DocFetcher/Copernic
+  are keyword-only; open-source rivals are small hobby tools. Notes: docs/CONTENT_SEARCH.md.
+- Backend: backend/content_search/ (rules, extractors, Windows OCR, FTS5 + vectors, query parser,
+  hybrid ranking, background indexer) and /search/* API behind the token. Read-only for user files;
+  never indexes system/app folders or secret files.
+- Model: multilingual-e5-small, 8-bit ONNX (MIT). Beat MiniLM in our English/Hindi/Malayalam test
+  and covers Malayalam. Bundled at build time (pinned SHA-256): installer 240 -> 337 MB.
+- Windows CI green: tests, installer, and the installed app's self-check (model + Windows OCR work).
+- UI: Find page (Ctrl+Shift+F), chips, snippets, "matched by meaning", PDFs open at the page.
+- Tests: 272 backend (128 new) + 9 frontend. Bench: 10k files in 28 s words-only; ~13 files/s
+  with the meaning model.
+- Home page + shared "Make room" plan (each file counted once, rules in plain words; files in
+  Tax/IDs/Insurance etc. never suggested). Own design, ideas inspired by a Mac cleaner, nothing copied.
+- Coming up: finds expiry/renewal/due dates inside documents + your own reminders (bell on results);
+  one private daily Windows notification that never names a file. Reminders survive deleting the index.
+- Organise my PC: drive jobs (keep C lean / games / my files / media / don't use), styles, layouts,
+  12 one-click rule ideas + own rules, preview, verified cross-drive moves, journal, Undo. Games are
+  moved with their launcher (steps shown), never file by file. docs/ORGANISE.md.
+Decisions open: bundle model vs download once; OCR default (off); the app's new name.
 
 THE ONLY ANGLE THAT CAN WORK
 An open-source, no-telemetry, all-in-one cleaner with a modern UI (free trusted competitors:

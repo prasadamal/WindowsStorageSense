@@ -1,10 +1,10 @@
 {
   "name": "windows-storage-sense",
   "version": "3.1.0",
-  "description": "Windows Storage & System Intelligence Utility",
+  "description": "Adukku: find, tidy and protect your files on Windows",
   "main": "electron/main.js",
   "author": {
-    "name": "WindowsStorageSense"
+    "name": "Ariyoo"
   },
   "scripts": {
     "dev": "concurrently \"npm run dev:react\" \"wait-on http://localhost:3000 && npm run dev:electron\"",
@@ -17,7 +17,9 @@
   },
   "dependencies": {
     "axios": "^1.6.8",
+    "electron-updater": "6.8.12",
     "lucide-react": "^0.376.0",
+    "pdfjs-dist": "5.7.284",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.23.1",
@@ -32,8 +34,8 @@
     "autoprefixer": "^10.4.19",
     "concurrently": "^8.2.2",
     "cross-env": "^7.0.3",
-    "electron": "^30.0.6",
-    "electron-builder": "^24.13.3",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.3",
     "vite": "^5.2.11",
@@ -41,8 +43,8 @@
   },
   "build": {
     "appId": "com.windowsstoragesense.app",
-    "productName": "WindowsStorageSense",
-    "copyright": "Copyright © 2025 WindowsStorageSense",
+    "productName": "Adukku",
+    "copyright": "Copyright © 2025-2026 Ariyoo",
     "directories": {
       "output": "dist-electron",
       "buildResources": "public"
@@ -66,6 +68,13 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "../backend/models",
+        "to": "models",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "win": {
@@ -80,6 +89,16 @@
       "icon": "public/icon.ico",
       "requestedExecutionLevel": "asInvoker"
     },
+    "appx": {
+      "identityName": "Ariyoo.AdukkuPreview",
+      "applicationId": "Adukku",
+      "publisherDisplayName": "Ariyoo",
+      "displayName": "Adukku",
+      "backgroundColor": "#0f172a",
+      "languages": [
+        "en-US"
+      ]
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
@@ -89,14 +108,90 @@
       "installerHeader": "public/icon.ico",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "StorageSense",
+      "shortcutName": "Adukku",
+      "artifactName": "${productName}-Setup-${version}.${ext}",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true,
       "menuCategory": "Utilities"
     },
     "publish": {
       "provider": "github",
-      "releaseType": "release"
-    }
+      "releaseType": "release",
+      "owner": "prasadamal",
+      "repo": "WindowsStorageSense"
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "mp4",
+          "mkv",
+          "avi",
+          "mov",
+          "webm",
+          "wmv",
+          "m4v",
+          "mpg"
+        ],
+        "name": "Video file",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "mp3",
+          "flac",
+          "m4a",
+          "aac",
+          "ogg",
+          "wav",
+          "wma",
+          "opus"
+        ],
+        "name": "Audio file",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "png",
+          "jpeg",
+          "jpg",
+          "gif",
+          "webp",
+          "heic",
+          "heif",
+          "tif",
+          "tiff",
+          "psd",
+          "dng",
+          "cr2",
+          "nef",
+          "arw"
+        ],
+        "name": "Image file",
+        "role": "Viewer"
+      },
+      {
+        "ext": "pdf",
+        "name": "PDF document",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "zip",
+          "7z",
+          "rar",
+          "tar",
+          "gz",
+          "xz",
+          "bz2",
+          "iso"
+        ],
+        "name": "Archive file",
+        "role": "Viewer"
+      }
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/prasadamal/WindowsStorageSense.git"
   }
 }

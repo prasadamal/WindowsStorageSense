@@ -1,5 +1,5 @@
 /**
- * Electron main process — WindowsStorageSense v3.0
+ * Electron main process — Adukku (formerly WindowsStorageSense) v3
  *
  * Startup sequence:
  *   1. Show splash window immediately (zero perceived wait)
@@ -11,15 +11,27 @@
 
 const {
   app, BrowserWindow, Tray, Menu, shell, ipcMain,
-  nativeImage, dialog,
+  nativeImage, dialog, protocol, net,
 } = require('electron');
 const path    = require('path');
+const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 const http    = require('http');
 const fs      = require('fs');
 const crypto  = require('crypto');
 
 const isDev     = process.env.NODE_ENV === 'development';
+
+// The app was renamed to Adukku. Keep the old data folder (onboarding, reading
+// positions, recent files) so the rename does not reset anyone's setup.
+app.setPath('userData', path.join(app.getPath('appData'), 'WindowsStorageSense'));
+app.setName('Adukku');
+const UI_URL    = 'app://viewer/index.html';
+const UI_ROOT   = path.join(__dirname, '..', 'dist');
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true },
+}]);
 const API_PORT  = 8765;
 const API_URL   = `http://127.0.0.1:${API_PORT}`;
 
@@ -28,6 +40,8 @@ let splashWindow = null;
 let tray         = null;
 let pythonProcess = null;
 let backendExitInfo = null;
+let pendingViewer = null;
+let viewerReady = false;
 
 // Random secret for this launch. The backend rejects any request that does
 // not carry it, so web pages and other local programs cannot drive the API.
@@ -196,7 +210,7 @@ function waitForBackend(retries = 40, interval = 750) {
               // started (e.g. a copy left running by a crashed session).
               reject(new Error(
                 `Port ${API_PORT} is in use by another program. ` +
-                'Close other copies of StorageSense (check Task Manager for main.exe) and try again.',
+                'Close other copies of Adukku (check Task Manager for main.exe) and try again.',
               ));
             } else {
               retryOrFail('Backend did not authenticate');
@@ -223,14 +237,14 @@ function createMainWindow() {
     height:    820,
     minWidth:  1024,
     minHeight: 680,
-    title: 'WindowsStorageSense',
+    title: 'Adukku',
     backgroundColor: '#0f172a',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       // Allow local file: loads and the local API
-      webSecurity: !isDev,
+      webSecurity: true,
     },
     show: false,
     titleBarStyle: 'hidden',
@@ -246,7 +260,7 @@ function createMainWindow() {
     mainWindow.loadURL('http://localhost:3000');
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    mainWindow.loadURL(UI_URL);
   }
 
   mainWindow.once('ready-to-show', () => {
@@ -266,6 +280,7 @@ function createMainWindow() {
     }
   });
 
+  mainWindow.webContents.on('did-start-loading', () => { viewerReady = false; });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // Open web links in the system browser; nothing else.
     if (isWebUrl(url)) shell.openExternal(url);
@@ -309,11 +324,11 @@ function createTray() {
     : nativeImage.createEmpty();
 
   tray = new Tray(icon);
-  tray.setToolTip('WindowsStorageSense — Storage Intelligence');
+  tray.setToolTip('Adukku — your PC, neatly arranged');
 
   const menu = Menu.buildFromTemplate([
     {
-      label: 'Open WindowsStorageSense',
+      label: 'Open Adukku',
       click: () => { mainWindow.show(); mainWindow.focus(); },
     },
     { type: 'separator' },
@@ -344,13 +359,135 @@ function isWebUrl(url) {
 }
 
 function isAppUrl(url) {
-  return isDev ? url.startsWith('http://localhost:3000') : url.startsWith('file://');
+  try {
+    const target = new URL(url);
+    if (isDev) return target.origin === 'http://localhost:3000';
+    target.hash = '';
+    return target.href === UI_URL;
+  } catch {
+    return false;
+  }
 }
 
 function fromAppWindow(event) {
   return Boolean(mainWindow) && event.sender === mainWindow.webContents
     && isAppUrl(event.senderFrame?.url || '');
 }
+
+// Folders (and "--files", used by the optional Win+E setting) open in the
+// Files page; files open in the viewer.
+let pendingFolder = null;
+const sendFolder = (folder) => {
+  if (viewerReady && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('folder-open', folder);
+  } else {
+    pendingFolder = folder;
+  }
+};
+
+const adjustViewerQueue = (args, cwd) => {
+  const candidates = args.slice(isDev || !app.isPackaged ? 2 : 1);
+  if (candidates.includes('--files')) sendFolder('');
+  for (const arg of candidates) {
+    if (arg.startsWith('-')) continue;
+    const filename = path.resolve(cwd, arg);
+    try {
+      if (fs.statSync(filename).isDirectory()) { sendFolder(filename); break; }
+      if (!fs.statSync(filename).isFile()) continue;
+    } catch { continue; }
+    pendingViewer = filename;
+    if (viewerReady && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('viewer-open', filename);
+      pendingViewer = null;
+    }
+    break;
+  }
+};
+ipcMain.handle('folder-pending', (event) => {
+  if (!fromAppWindow(event)) return null;
+  viewerReady = true;
+  const folder = pendingFolder;
+  pendingFolder = null;
+  return folder;
+});
+
+// Real Windows file drag (into File Explorer, mail, chat apps, or back into Adukku).
+const DRAG_FALLBACK_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVQ4T2NkYGD4z0AEYBzVMKoBQ0MDAwMDAwAAiAABNGs6zQAAAABJRU5ErkJggg==';
+let dragIcon = null;
+ipcMain.on('start-drag', (event, files) => {
+  if (!fromAppWindow(event) || !Array.isArray(files)) return;
+  const list = files.filter((f) => typeof f === 'string' && path.isAbsolute(f) && fs.existsSync(f)).slice(0, 1000);
+  if (!list.length) return;
+  if (!dragIcon) {
+    const png = [path.join(__dirname, '..', 'public', 'tray-icon.png'), path.join(process.resourcesPath || '', 'tray-icon.png')]
+      .find((p) => fs.existsSync(p));
+    dragIcon = png ? nativeImage.createFromPath(png).resize({ width: 32, height: 32 }) : nativeImage.createEmpty();
+    if (dragIcon.isEmpty()) dragIcon = nativeImage.createFromDataURL(DRAG_FALLBACK_ICON);
+  }
+  event.sender.startDrag({ file: list[0], files: list, icon: dragIcon });
+});
+
+// Optional: open Adukku's Files page when Win+E is pressed. This is the
+// per-user override File Explorer itself reads; turning it off removes it.
+const WIN_E_CLSID = 'HKCU\\Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}';
+const WIN_E_KEY = WIN_E_CLSID + '\\shell\\opennewwindow\\command';
+const reg = (args) => new Promise((resolve) => {
+  const child = spawn('reg.exe', args, { windowsHide: true });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.on('close', (code) => resolve({ code, out }));
+  child.on('error', () => resolve({ code: -1, out: '' }));
+});
+const winEUnavailable = () => {
+  if (process.platform !== 'win32') return 'Only on Windows';
+  if (!app.isPackaged) return 'Only in the installed app';
+  if (process.windowsStore) return 'Not available in the Microsoft Store version';
+  return null;
+};
+ipcMain.handle('win-e-get', async (event) => {
+  if (!fromAppWindow(event)) return null;
+  const unavailable = winEUnavailable();
+  if (unavailable) return { enabled: false, available: false, reason: unavailable };
+  const { code, out } = await reg(['query', WIN_E_KEY, '/ve']);
+  return { enabled: code === 0 && out.toLowerCase().includes(process.execPath.toLowerCase()), available: true };
+});
+ipcMain.handle('win-e-set', async (event, enabled) => {
+  if (!fromAppWindow(event) || winEUnavailable()) return false;
+  if (enabled) {
+    const a = await reg(['add', WIN_E_KEY, '/ve', '/d', `"${process.execPath}" --files`, '/f']);
+    const b = await reg(['add', WIN_E_KEY, '/v', 'DelegateExecute', '/d', '', '/f']);
+    return a.code === 0 && b.code === 0;
+  }
+  const { out } = await reg(['query', WIN_E_CLSID, '/s']);
+  const keys = out.split(/\r?\n/).filter((l) => l.startsWith('HKEY_')).map((l) => l.trim().toLowerCase());
+  const ours = keys.every((k) => /\{52205fd8-5dfb-447d-801a-d0b52f2e83e1\}(\\shell(\\opennewwindow(\\command)?)?)?$/.test(k));
+  const target = ours ? WIN_E_CLSID : WIN_E_CLSID + '\\shell\\opennewwindow';
+  const { code } = await reg(['delete', target, '/f']);
+  return code === 0;
+});
+
+ipcMain.handle('viewer-pending', (event) => {
+  if (!fromAppWindow(event)) return null;
+  viewerReady = true;
+  const filename = pendingViewer;
+  pendingViewer = null;
+  return filename;
+});
+async function chooseViewerPath(event, properties) {
+  if (!fromAppWindow(event)) return null;
+  const result = await dialog.showOpenDialog(mainWindow, { properties });
+  return result.canceled ? null : result.filePaths[0];
+}
+ipcMain.handle('viewer-pick-file', (event) => chooseViewerPath(event, ['openFile']));
+ipcMain.handle('viewer-pick-folder', (event) => chooseViewerPath(event, ['openDirectory', 'createDirectory']));
+ipcMain.handle('viewer-save-archive', async (event, format) => {
+  if (!fromAppWindow(event) || !['zip', '7z', 'tar'].includes(format)) return null;
+  const result = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: 'Archive.' + format,
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  });
+  return result.canceled ? null : result.filePath;
+});
 
 ipcMain.handle('api-url',        ()         => API_URL);
 ipcMain.handle('api-token',      (event)    => (fromAppWindow(event) ? API_TOKEN : null));
@@ -392,6 +529,22 @@ ipcMain.handle('open-report', async () => {
 // ---------------------------------------------------------------------------
 
 app.whenReady().then(async () => {
+  if (!gotLock) return;
+  require('./updater').setup({ getWindow: () => mainWindow, trusted: fromAppWindow });
+  protocol.handle('app', (request) => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname !== 'viewer' || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 404 });
+      const filename = path.resolve(UI_ROOT, '.' + decodeURIComponent(url.pathname));
+      const relative = path.relative(UI_ROOT, filename);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !fs.statSync(filename).isFile()) {
+        return new Response(null, { status: 404 });
+      }
+      return net.fetch(pathToFileURL(filename).href, { method: request.method });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+  });
   // Show splash immediately so users see feedback right away
   createSplash();
   setSplashProgress(5, 'Initialising…');
@@ -407,9 +560,9 @@ app.whenReady().then(async () => {
     closeSplash();
     const choice = dialog.showMessageBoxSync({
       type:    'error',
-      title:   'StorageSense — Startup Error',
+      title:   'Adukku — Startup Error',
       message: 'The backend failed to start.',
-      detail:  `${err.message}\n\nPlease restart the application. If the problem persists, reinstall StorageSense.`,
+      detail:  `${err.message}\n\nPlease restart the application. If the problem persists, reinstall Adukku.`,
       buttons: ['Restart', 'Quit'],
     });
     if (choice === 0) {
@@ -439,7 +592,9 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  adjustViewerQueue(process.argv, process.cwd());
+  app.on('second-instance', (_event, argv, cwd) => {
+    adjustViewerQueue(argv, cwd);
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();

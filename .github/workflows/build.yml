@@ -19,7 +19,7 @@ env:
   # psutil + PyInstaller support on Windows. Python 3.12 works too but
   # PyInstaller bootstrap is marginally slower on 3.12 as of early 2025.
   PYTHON_VERSION: '3.11'
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
 
 jobs:
   test:
@@ -41,7 +41,8 @@ jobs:
 
       # Every delete path, the path-safety rules and the API token check are
       # covered here. The build below only runs if these pass.
-      - name: Fetch bundled FFmpeg and 7-Zip (pinned, hash-checked)
+      # Also fetches the search model, so its real-model tests run here too.
+      - name: Fetch bundled FFmpeg, 7-Zip and search model (pinned, hash-checked)
         run: python scripts/fetch-tools.py
 
       - name: Run tests
@@ -86,7 +87,7 @@ jobs:
         working-directory: backend
         run: python -m pip install -r requirements.txt pyinstaller --quiet
 
-      - name: Fetch bundled FFmpeg and 7-Zip (pinned, hash-checked)
+      - name: Fetch bundled FFmpeg, 7-Zip and search model (pinned, hash-checked)
         run: python scripts/fetch-tools.py
 
       - name: Compile backend with PyInstaller
@@ -98,6 +99,10 @@ jobs:
         working-directory: frontend
         run: npm ci --silent
 
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: node --test src/viewers/csv.test.mjs src/find/findUtils.test.mjs src/home/homeUtils.test.mjs src/comingup/comingUpUtils.test.mjs src/organise/organiseUtils.test.mjs src/files/explorerUtils.test.mjs
+
       - name: Build React frontend
         working-directory: frontend
         run: npm run build:react
@@ -108,15 +113,52 @@ jobs:
         run: npx electron-builder build --win --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Code signing switches itself on when these repository secrets exist
+          # (a .pfx certificate as base64 and its password). Without them the
+          # installer is built unsigned. See docs/PUBLISHING.md.
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+
+      # Microsoft Store package (MSIX/AppX). The Store signs it on upload, so no
+      # certificate is needed. Until the Store identity is set as repository
+      # variables (STORE_IDENTITY_NAME, STORE_PUBLISHER, STORE_PUBLISHER_NAME),
+      # this builds a preview with placeholder identity: fine for checking the
+      # build, not for uploading.
+      - name: Build Microsoft Store package (preview)
+        working-directory: frontend
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ("${{ vars.STORE_IDENTITY_NAME }}") {
+            $extra += "-c.appx.identityName=${{ vars.STORE_IDENTITY_NAME }}"
+            $extra += "-c.appx.publisher=${{ vars.STORE_PUBLISHER }}"
+            $extra += "-c.appx.publisherDisplayName=${{ vars.STORE_PUBLISHER_NAME }}"
+          }
+          npx electron-builder build --win appx --publish never @extra
+
+      - name: Smoke test installed Windows app
+        run: ./scripts/smoke-windows.ps1
+        timeout-minutes: 5
 
       # ── Upload build artifact (always) ───────────────────────────────────────
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WindowsStorageSense-installer
+          name: Adukku-installer
+          if-no-files-found: error
           path: |
             frontend/dist-electron/*.exe
+            frontend/dist-electron/*.exe.blockmap
             frontend/dist-electron/*.yml
+          retention-days: 14
+
+      - name: Upload Microsoft Store package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Adukku-store-package
+          if-no-files-found: warn
+          path: frontend/dist-electron/*.appx
           retention-days: 14
 
       # ── Create GitHub Release (tags only) ────────────────────────────────────
@@ -124,9 +166,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          # latest.yml + installer + blockmap are what automatic updates read.
           files: |
             frontend/dist-electron/*.exe
-            frontend/dist-electron/*.yml
+            frontend/dist-electron/*.exe.blockmap
+            frontend/dist-electron/latest.yml
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref, '-beta') || contains(github.ref, '-rc') }}
