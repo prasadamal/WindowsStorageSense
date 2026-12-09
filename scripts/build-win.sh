@@ -55,8 +55,7 @@ fi
 # ── Python backend ────────────────────────────────────────────────────────────
 if [ "$SKIP_PYINSTALLER" = false ]; then
   step "Installing Python deps + PyInstaller"
-  python3 -m pip install -r "$BACKEND/requirements.txt" --quiet
-  python3 -m pip install pyinstaller --quiet
+  python3 -m pip install --require-hashes -r "$BACKEND/requirements-build.lock" --quiet
   ok "Python deps installed"
 
   step "Running PyInstaller"

@@ -116,7 +116,7 @@ python scripts/generate-icon.py
 
 # 2. Compile Python backend
 cd backend
-pip install -r requirements.txt pyinstaller
+pip install --require-hashes -r requirements-build.lock
 pyinstaller backend.spec --clean --noconfirm
 cd ..
 
@@ -146,9 +146,18 @@ The workflow in `.github/workflows/build.yml` runs the backend tests on `windows
 
 ## Development
 
+Python packages are locked: `backend/requirements*.lock` list every package,
+including the ones pulled in indirectly, with exact versions and checksums,
+so two builds a week apart install the same thing. To change a version, edit
+`requirements.txt` (or `requirements-build.txt` / `requirements-dev.txt`),
+then regenerate the locks with
+`uv pip compile <file>.txt -c constraints.txt --universal --python-version 3.11 --generate-hashes -o <file>.lock`
+and run the tests. `constraints.txt` holds back packages that broke things
+before.
+
 ```bash
 # Install Python deps
-pip install -r backend/requirements.txt
+pip install --require-hashes -r backend/requirements.lock
 
 # Install npm deps
 cd frontend && npm install && cd ..
@@ -161,7 +170,7 @@ cd frontend && npm run dev
 
 ```bash
 cd backend
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements-dev.lock
 python -m pytest -q
 ```
 

@@ -25,24 +25,58 @@ export default function DownloadsPage() {
     loadData();
   }, []);
 
+  // Sorting Downloads into type folders: preview first, then the same engine
+  // as Organise my PC (journal, progress, Undo).
+  const [preview, setPreview] = useState(null);
+  const [lastRun, setLastRun] = useState(null);
+
   const handleOrganize = async () => {
     setOrganizing(true);
     try {
-      const preview = await api.post('/downloads/organize', null, { params: { dry_run: true } });
-      const n = preview.data.files_moved || 0;
-      if (!n) {
-        toast.info('Nothing to organize');
-      } else if (window.confirm(`Move ${n} file(s) in Downloads into subfolders by file type?`)) {
-        const res = await api.post('/downloads/organize');
-        toast.success(`Organized ${res.data.files_moved || 0} file(s)`);
-        if (res.data.errors?.length) toast.error(`${res.data.errors.length} file(s) could not be moved: ${res.data.errors[0]}`);
-        loadData();
-      }
+      const res = await api.post('/downloads/organize', null, { params: { dry_run: true } });
+      if (!res.data.files_moved) toast.info(res.data.skipped_count ? `Nothing to sort now (${res.data.skipped_count} left alone)` : 'Nothing to organize');
+      else setPreview(res.data);
     } catch (err) {
       toast.error(err.message);
     }
     setOrganizing(false);
   };
+
+  const waitForRun = async () => {
+    for (let i = 0; i < 600; i += 1) {
+      const { data: st } = await api.get('/organiser/status');
+      if (!st.running) return st;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return null;
+  };
+
+  const confirmOrganize = async () => {
+    setPreview(null);
+    setOrganizing(true);
+    try {
+      const res = await api.post('/downloads/organize', null, { params: { dry_run: false } });
+      const st = await waitForRun();
+      setLastRun({ id: res.data.run_id, moved: st?.moved ?? res.data.files_moved, failed: st?.failed || 0 });
+      loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || err.message);
+    }
+    setOrganizing(false);
+  };
+
+  const undoOrganize = async () => {
+    try {
+      await api.post(`/organiser/runs/${lastRun.id}/undo`);
+      await waitForRun();
+      toast.success('Put back where they were');
+      setLastRun(null);
+      loadData();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
 
   const handleDeleteStale = async () => {
     try {
@@ -92,6 +126,32 @@ export default function DownloadsPage() {
           </button>
         </div>
       </div>
+
+      {preview && (
+        <div className="card space-y-3" role="dialog" aria-label="Sort Downloads preview">
+          <h2 className="font-semibold text-white">Sort {preview.files_moved} file{preview.files_moved === 1 ? '' : 's'} into folders by type?</h2>
+          <ul className="max-h-60 overflow-auto text-xs text-slate-300 space-y-0.5">
+            {preview.operations.map((o) => (
+              <li key={o.from} className="truncate" title={o.to}>{o.from.split(/[\\/]/).pop()} <span className="text-slate-500">→ {o.to.split(/[\\/]/).slice(-2).join('\\')}</span></li>
+            ))}
+          </ul>
+          {preview.skipped_count > 0 && (
+            <p className="text-xs text-slate-400">Left alone: {preview.skipped_count} ({[...new Set(preview.skipped.map((x) => x.reason))].join(', ')}).</p>
+          )}
+          <div className="flex gap-2">
+            <button className="btn-primary text-sm" onClick={confirmOrganize}>Sort them</button>
+            <button className="btn-ghost text-sm" onClick={() => setPreview(null)}>Cancel</button>
+            <span className="self-center text-xs text-slate-500">You can undo afterwards.</span>
+          </div>
+        </div>
+      )}
+      {lastRun && (
+        <div className="card flex items-center gap-3 text-sm" role="status">
+          <span className="flex-1 text-slate-200">Sorted {lastRun.moved} file{lastRun.moved === 1 ? '' : 's'}{lastRun.failed ? ` · ${lastRun.failed} could not be moved` : ''}.</span>
+          <button className="btn-secondary text-xs" onClick={undoOrganize}>Undo</button>
+          <button className="btn-ghost text-xs" onClick={() => setLastRun(null)}>OK</button>
+        </div>
+      )}
 
       {/* Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">

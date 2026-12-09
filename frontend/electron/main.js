@@ -491,8 +491,16 @@ ipcMain.handle('viewer-save-archive', async (event, format) => {
 
 ipcMain.handle('api-url',        ()         => API_URL);
 ipcMain.handle('api-token',      (event)    => (fromAppWindow(event) ? API_TOKEN : null));
-ipcMain.handle('open-file',      (_, p)     => shell.openPath(String(p)));
-ipcMain.handle('show-item',      (_, p)     => shell.showItemInFolder(String(p)));
+// Opening a file with its usual app. Only Adukku's own window may ask, and
+// never for programs or scripts (those would run, not open).
+const RUNNABLE = /\.(exe|com|bat|cmd|msi|msp|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|scr|pif|cpl|hta|reg|lnk|url|jar|appref-ms|msc|scf|inf|application|gadget)$/i;
+ipcMain.handle('open-file', (event, p) => {
+  if (!fromAppWindow(event)) return 'Not allowed';
+  const target = String(p || '');
+  if (!path.isAbsolute(target) || RUNNABLE.test(target)) return 'Adukku does not start programs or scripts';
+  return shell.openPath(target);
+});
+ipcMain.handle('show-item', (event, p) => (fromAppWindow(event) ? shell.showItemInFolder(String(p)) : null));
 ipcMain.handle('open-external',  (_, url)   => {
   if (!isWebUrl(url)) throw new Error('Only http(s) links can be opened');
   return shell.openExternal(url);
@@ -577,9 +585,58 @@ app.whenReady().then(async () => {
   createTray();
 });
 
-app.on('before-quit', () => {
+// Asking the local backend something (with this launch's token), quickly.
+function apiCall(method, route) {
+  return new Promise((resolve) => {
+    const req = http.request(`${API_URL}${route}`, { method, timeout: 2000, headers: { [TOKEN_HEADER]: API_TOKEN } }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => { try { resolve(JSON.parse(body)); } catch { resolve(null); } });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
+}
+
+async function busyWork() {
+  const [org, tr] = await Promise.all([apiCall('GET', '/organiser/status'), apiCall('GET', '/explorer/transfers')]);
+  const transfers = (tr?.jobs || []).filter((j) => ['preparing', 'running', 'paused'].includes(j.state));
+  return { organising: Boolean(org?.running), transfers };
+}
+
+// Quitting while files are being moved: ask, then stop safely (after the
+// current file) instead of killing the backend in the middle of a move.
+let quitReady = false;
+app.on('before-quit', (event) => {
   app.isQuiting = true;
-  stopPythonBackend();
+  if (quitReady || !pythonProcess) { stopPythonBackend(); return; }
+  event.preventDefault();
+  (async () => {
+    const busy = await busyWork();
+    if (busy.organising || busy.transfers.length) {
+      const n = busy.transfers.length;
+      const what = busy.organising ? 'Organise my PC is still moving files'
+        : `${n} copy or move${n === 1 ? ' is' : 'es are'} still running`;
+      const { response } = await dialog.showMessageBox({
+        type: 'warning', buttons: ['Keep Adukku open', 'Stop safely and quit'], defaultId: 0, cancelId: 0,
+        title: 'Adukku', message: what + '.',
+        detail: 'If you quit, Adukku first stops after the current file, so nothing is left half-moved. '
+          + 'What was already done can be undone later.',
+      });
+      if (response === 0) { app.isQuiting = false; return; }
+      await apiCall('POST', '/organiser/cancel');
+      for (const j of busy.transfers) await apiCall('POST', `/explorer/transfer/${j.id}/cancel`);
+      for (let i = 0; i < 60; i += 1) {
+        const b = await busyWork();
+        if (!b.organising && !b.transfers.length) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+    quitReady = true;
+    stopPythonBackend();
+    app.quit();
+  })();
 });
 
 app.on('window-all-closed', () => {

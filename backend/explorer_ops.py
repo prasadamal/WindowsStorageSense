@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import json
 import os
 import shutil
 import threading
@@ -24,6 +25,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+import fs_safe
+import safety
 from safety import check_destination, check_modifiable, normalize, validate_file_name
 from trash import trash_paths
 
@@ -204,7 +207,12 @@ def undo_last(restore_from_bin=None) -> dict:
                 errors.append(f"{os.path.basename(now)} is no longer there")
                 continue
             if os.path.lexists(original):
-                errors.append(f"{os.path.basename(original)} already exists in the old folder")
+                # Part of the original stayed (a file was in use, or the move was
+                # interrupted): put the two halves back together, replacing nothing.
+                try:
+                    errors += fs_safe.merge_back(now, original)
+                except OSError as exc:
+                    errors.append(f"{os.path.basename(now)}: {exc}")
                 continue
             try:
                 os.makedirs(os.path.dirname(original), exist_ok=True)
@@ -238,14 +246,17 @@ def _verified_move(src: str, dst: str) -> None:
                     shutil.rmtree(tmp, ignore_errors=True)
                     raise OSError(f"the copy of {n} did not match")
         os.rename(tmp, dst)
-        shutil.rmtree(src)
+        left = fs_safe.remove_verified_tree(src, dst)
+        if left:
+            raise OSError(f"moved back, but {len(left)} item(s) could not be removed from {src} (in use?); "
+                          f"both copies are kept")
     else:
         shutil.copy2(src, tmp)
         if _hash(src) != _hash(tmp):
             os.remove(tmp)
             raise OSError("the copy did not match")
         os.rename(tmp, dst)
-        os.remove(src)
+        fs_safe.remove_file(src)
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +400,7 @@ class TransferJob:
             self.state = "running"
             for item in plan["items"]:
                 self._checkpoint()
+                self._save_journal(os.path.join(self.destination, item["name"]))
                 try:
                     self._one(item, sizes[item["src"]])
                 except Cancelled:
@@ -405,6 +417,7 @@ class TransferJob:
             self.current = ""
             self.finished = time.time()
             self._record()
+            self._drop_journal()
 
     def _one(self, item: dict, size: tuple[int, int]) -> None:
         src, name, is_dir = item["src"], item["name"], item["is_dir"]
@@ -448,33 +461,43 @@ class TransferJob:
             self.moves.append((src, target))
 
     def _remove_verified(self, src: str, target: str) -> None:
+        """Delete originals only where the copy matches byte for byte; read-only
+        files are cleared first; anything in use stays and is reported."""
         self.current = "Checking " + os.path.basename(src)
+        self._checkpoint()
         if os.path.isdir(src):
-            for dirpath, dirs, names in reversed(list(walk(src))):
-                rel = os.path.relpath(dirpath, src)
-                for n in names:
-                    a, b = os.path.join(dirpath, n), os.path.join(target, rel, n)
-                    if os.path.islink(a) or not os.path.exists(b):
-                        continue
-                    self._checkpoint()
-                    if os.path.getsize(a) == os.path.getsize(b) and _hash(a) == _hash(b):
-                        os.remove(a)
-                    else:
-                        self.errors.append(f"{a}: the copy did not match, so the original was kept")
-                for d in dirs:
-                    try:
-                        os.rmdir(os.path.join(dirpath, d))
-                    except OSError:
-                        pass
+            left = fs_safe.remove_verified_tree(src, target)
+            if left:
+                self.errors.append(f"{src}: {len(left)} item(s) were kept in the original folder (in use, a link, "
+                                   f"or the copy did not match). First: {left[0]}")
+        elif fs_safe.same_file(src, target):
             try:
-                os.rmdir(src)
-            except OSError:
-                pass  # something was kept (skipped, link, mismatch)
+                fs_safe.remove_file(src)
+            except OSError as exc:
+                self.errors.append(f"{src}: copied, but the original could not be removed ({exc})")
         else:
-            if os.path.getsize(src) == os.path.getsize(target) and _hash(src) == _hash(target):
-                os.remove(src)
-            else:
-                self.errors.append(f"{src}: the copy did not match, so the original was kept")
+            self.errors.append(f"{src}: the copy did not match, so the original was kept")
+
+    # -- journal: lets the next start clean up and offer Undo after a crash --
+    def _journal_path(self) -> str:
+        return os.path.join(journal_dir(), f"{int(self.started * 1000)}-{self.id}.json")
+
+    def _save_journal(self, current_target: Optional[str] = None) -> None:
+        try:
+            os.makedirs(journal_dir(), exist_ok=True)
+            tmp = self._journal_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"mode": self.mode, "count": len(self.paths), "paths": self.paths, "destination": self.destination,
+                           "created": self.created, "moves": self.moves, "current": current_target}, f)
+            os.replace(tmp, self._journal_path())
+        except OSError:
+            pass
+
+    def _drop_journal(self) -> None:
+        try:
+            os.remove(self._journal_path())
+        except OSError:
+            pass
 
     def _record(self) -> None:
         n = len(self.paths)
@@ -624,3 +647,88 @@ def properties(path: str, time_budget: float = 3.0) -> dict:
                 break
         info.update(size_bytes=total, files=files, folders=folders, size_complete=complete)
     return info
+
+
+
+# ---------------------------------------------------------------------------
+# After a crash, power cut or forced quit
+# ---------------------------------------------------------------------------
+
+def journal_dir() -> str:
+    return os.path.join(safety.app_data_dir(), "transfers")
+
+
+def _remove_parts(folder: str) -> int:
+    """Delete our own half-written "*.adukku-part" files in *folder* (and below)."""
+    removed = 0
+    if os.path.isfile(folder + PART):
+        try:
+            os.remove(folder + PART)
+            removed += 1
+        except OSError:
+            pass
+    if not os.path.isdir(folder) or fs_safe.is_link(folder):
+        return removed
+    for dirpath, _dirs, names in walk(folder):
+        for n in names:
+            if n.endswith(PART):
+                try:
+                    os.remove(os.path.join(dirpath, n))
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
+
+
+def recover_transfers() -> dict:
+    """Copies and moves that were cut off: remove half-written files and put
+    what was done on the Undo list, so Ctrl+Z still works."""
+    found = {"jobs": 0, "parts_removed": 0}
+    try:
+        names = sorted(os.listdir(journal_dir()))
+    except OSError:
+        return found
+    for name in names:
+        path = os.path.join(journal_dir(), name)
+        if not name.endswith(".json"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                j = json.load(f)
+        except (OSError, ValueError):
+            j = None
+        if j:
+            found["jobs"] += 1
+            current = j.get("current")
+            targets = [t for t in ([current] if current else [])]
+            targets += j.get("created") or []
+            targets += [m[1] for m in j.get("moves") or []]
+            for t in targets:
+                found["parts_removed"] += _remove_parts(t)
+            what = f"{j.get('count', 0)} item{'s' if j.get('count') != 1 else ''} (interrupted)"
+            if j.get("mode") == "copy":
+                created = list(j.get("created") or [])
+                if current and os.path.lexists(current) and current not in created:
+                    created.append(current)        # the half-finished copy
+                if created:
+                    record_undo("copy", f"Copy of {what}", created=created)
+            else:
+                moves = [tuple(m) for m in j.get("moves") or []]
+                if current and os.path.lexists(current) and not any(m[1] == current for m in moves):
+                    src_dir = None
+                    for p in j.get("paths") or []:
+                        if os.path.basename(p.rstrip("\\/")) == os.path.basename(current):
+                            src_dir = p
+                    if src_dir:
+                        moves.append((src_dir, current))
+                if moves:
+                    record_undo("move", f"Move of {what}", moves=moves)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return found

@@ -100,6 +100,22 @@ Notes:
 
 After a public GitHub Release exists, the app can be added to winget so people can install with `winget install <YourName>.<AppName>`. Microsoft's `wingetcreate` tool makes the submission from the Release link. winget prefers signed installers.
 
+## App identity (decided December 2026, don't change after release)
+
+These names are hidden from users but tie installs, updates and settings
+together. Changing any of them after the first public release breaks upgrades:
+
+| What | Value | Note |
+|---|---|---|
+| Name people see | **Adukku** | window, Start menu, installer, Store listing |
+| Installer app ID (`appId` in `frontend/package.json`) | `com.windowsstoragesense.app` | kept from before the rename, so existing test installs upgrade in place |
+| Data folders | `%LOCALAPPDATA%\WindowsStorageSense`, `%APPDATA%\WindowsStorageSense` | kept so settings, search index and Undo history survive |
+| Store identity | from Partner Center (repository variables) | reserve "Adukku" first; until then the Store build uses a placeholder |
+
+The Store identity and code signing need your Microsoft account and a
+certificate (sections 3 and 4); the build picks them up automatically once they
+are added.
+
 ## Order I'd recommend
 
 1. Choose the name → privacy policy page → licence.

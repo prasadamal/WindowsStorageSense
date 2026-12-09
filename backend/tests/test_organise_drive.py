@@ -348,3 +348,38 @@ def test_reads_real_windows_folders():
     docs = known_folders.current("Documents")
     downloads = known_folders.current("Downloads")
     assert docs and os.path.isabs(docs) and downloads and os.path.isabs(downloads)
+
+
+@pytest.mark.skipif(os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true",
+                    reason="changes the real Windows Downloads location: only on throwaway CI machines")
+def test_real_windows_downloads_move_and_undo(db, root):
+    """The real thing, on GitHub's disposable Windows runner: move Downloads,
+    check Windows reports the new place, undo, check it is back."""
+    import database
+    original = known_folders.current("Downloads")
+    assert original and os.path.isdir(original)
+    marker = os.path.join(original, "adukku-ci-marker.txt")
+    with open(marker, "w") as f:
+        f.write("ci")
+    system_root = os.path.splitdrive(original)[0] + "\\"
+    try:
+        folders = known_folders.describe({"root": str(root)}, system_root, "My Files", None)
+        dl = [f for f in folders if f["name"] == "Downloads"]
+        assert dl and dl[0]["can_move"], dl
+        p = known_folders.plan(dl)
+        r = executor.Runner(database.get_connection)
+        run_id = r.start(p["ops"], {}, remove_empty=False)
+        r.wait(60)
+        new = str(root / "My Files" / "Downloads")
+        assert r.state.get("relocated") == 1, r.state
+        assert os.path.normcase(known_folders.current("Downloads")) == os.path.normcase(new)
+        assert os.path.exists(os.path.join(new, "adukku-ci-marker.txt"))
+        r.undo(run_id)
+        r.wait(60)
+        assert os.path.normcase(known_folders.current("Downloads")) == os.path.normcase(original)
+        assert os.path.exists(marker)
+    finally:
+        if os.path.normcase(known_folders.current("Downloads") or "") != os.path.normcase(original):
+            known_folders.set_location("Downloads", original)
+        if os.path.exists(marker):
+            os.remove(marker)

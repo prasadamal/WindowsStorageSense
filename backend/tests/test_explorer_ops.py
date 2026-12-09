@@ -104,8 +104,9 @@ def test_move_across_drives_checks_before_deleting(fake_windows, monkeypatch):
 
 def test_bad_copy_keeps_original(fake_windows, monkeypatch):
     monkeypatch.setattr(ops, "same_volume", lambda s, d: False)
-    real = ops._hash
-    monkeypatch.setattr(ops, "_hash", lambda p: real(p) + ("!" if "Downloads" in p else ""))
+    import fs_safe
+    real = fs_safe.file_hash
+    monkeypatch.setattr(fs_safe, "file_hash", lambda p: real(p) + ("!" if "Downloads" in p else ""))
     a = write(fake_windows.documents / "a.txt", b"keep me")
     job = run([a], fake_windows.downloads, "move")
     assert a.exists()

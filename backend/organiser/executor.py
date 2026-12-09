@@ -24,6 +24,7 @@ import threading
 import time
 from typing import Optional
 
+import fs_safe
 import private_area
 import safety
 import trash
@@ -90,13 +91,13 @@ def move_file(src: str, dst: str) -> str:
             os.remove(tmp)
         raise
     try:
-        os.remove(src)
+        fs_safe.remove_file(src)          # clears a read-only mark if needed
     except OSError:
         return "copied_original_kept"
     return "moved"
 
 
-def move_tree(src: str, dst: str) -> str:
+def move_tree(src: str, dst: str, left_out: Optional[list] = None) -> str:
     """Move a whole folder; across drives every file is verified before the original goes."""
     if os.path.lexists(dst):
         raise MoveError("a folder with that name appeared at the destination")
@@ -118,10 +119,13 @@ def move_tree(src: str, dst: str) -> str:
         if os.path.exists(tmp):
             shutil.rmtree(tmp, ignore_errors=True)
         raise
-    try:
-        shutil.rmtree(src)
-    except OSError:
-        return "copied_original_kept"
+    # Remove the original file by file (never half-way like rmtree): read-only
+    # files are cleared first; anything in use stays and is reported.
+    left = fs_safe.remove_verified_tree(src, dst)
+    if left:
+        if left_out is not None:
+            left_out.extend(left)
+        return "partial"
     return "moved"
 
 
@@ -234,6 +238,7 @@ class Runner:
                                        f"using them and try again, or Undo")
                         else:
                             os.makedirs(op["dst"], exist_ok=True)
+                            self._mark(conn, run_id, seq, "running")
                             known_folders.set_location(name, op["dst"])
                             self.state["relocated"] = self.state.get("relocated", 0) + 1
                             self._mark(conn, run_id, seq, "done")
@@ -254,8 +259,20 @@ class Runner:
                         problem = safety.check_modifiable(op["src"]) or safety.check_destination(op["dst"])
                         if problem:
                             raise MoveError(problem)
-                        how = (move_tree if op.get("unit") else move_file)(op["src"], op["dst"])
-                        if how == "moved":
+                        # Journal first: if the app is closed or the power goes now,
+                        # the next start knows this one was in flight (recover()).
+                        self._mark(conn, run_id, seq, "running")
+                        left: list = []
+                        how = move_tree(op["src"], op["dst"], left) if op.get("unit") else move_file(op["src"], op["dst"])
+                        if how == "partial":
+                            self.state["partial"] = self.state.get("partial", 0) + 1
+                            unfinished.add(op.get("source_root"))
+                            self._mark(conn, run_id, seq, "partial",
+                                       f"{len(left)} item(s) could not be removed from the original (in use or "
+                                       f"protected), so both copies are kept. First: {left[0]}")
+                            self._fail(f"{os.path.basename(op['src'])}: moved, but {len(left)} item(s) stayed in the "
+                                       f"original folder (in use?). Both copies are kept; Undo puts it back together.")
+                        elif how == "moved":
                             self.state["moved"] += 1
                             parents.add(os.path.dirname(op["src"]))
                             if op.get("source_root"):
@@ -306,6 +323,15 @@ class Runner:
                         continue
                     if not os.path.lexists(op["dst"]):
                         raise MoveError("no longer where the run put it")
+                    if op.get("status") in ("partial", "copied"):
+                        # The original is (partly) still there: bring the copy back into it.
+                        problems = fs_safe.merge_back(op["dst"], op["src"])
+                        if problems:
+                            raise MoveError(problems[0])
+                        self.state["moved"] += 1
+                        self._mark(conn, run_id, op["seq"], "undone")
+                        self.state["done"] = i + 1
+                        continue
                     if os.path.lexists(op["src"]):
                         raise MoveError("something new is at the original place")
                     (move_tree if op.get("unit") else move_file)(op["dst"], op["src"])
@@ -339,11 +365,60 @@ class Runner:
         conn = self.connect()
         try:
             ensure_tables(conn)
-            rows = conn.execute("""SELECT seq, src, dst, size, unit, action, source_root FROM organiser_ops
-                                   WHERE run_id=? AND action IN ('move', 'relocate') AND status='done'
+            rows = conn.execute("""SELECT seq, src, dst, size, unit, action, source_root, status FROM organiser_ops
+                                   WHERE run_id=? AND action IN ('move', 'relocate')
+                                         AND status IN ('done', 'partial', 'copied')
                                    ORDER BY seq DESC""", (run_id,)).fetchall()
         finally:
             conn.close()
         ops = [{"seq": r[0], "src": r[1], "dst": r[2], "size": r[3] or 0, "unit": bool(r[4]), "action": r[5],
-                "source_root": r[6]} for r in rows]
+                "source_root": r[6], "status": r[7]} for r in rows]
         return self.start(ops, {}, kind="undo", run_id=run_id)
+
+
+def recover(connect) -> list[int]:
+    """Called at start-up: runs left "running" by a crash, power cut or a
+    forced quit are closed as "interrupted". Each operation that was in flight
+    is checked on disk and recorded as it really is, half-made copies are
+    removed, and operations that never started are marked skipped. Undo then
+    works for everything that did move."""
+    conn = connect()
+    fixed = []
+    try:
+        ensure_tables(conn)
+        runs = [r[0] for r in conn.execute("SELECT id FROM organiser_runs WHERE status='running'")]
+        for run_id in runs:
+            for seq, action, src, dst, unit, source_root in conn.execute(
+                    """SELECT seq, action, src, dst, unit, source_root FROM organiser_ops
+                       WHERE run_id=? AND status='running'""", (run_id,)).fetchall():
+                status, error = "failed", "interrupted"
+                if action == "move" and dst:
+                    part = dst + PART
+                    if os.path.isdir(part) and not os.path.islink(part):
+                        shutil.rmtree(part, ignore_errors=True)     # our own half-made copy
+                    elif os.path.lexists(part):
+                        try:
+                            os.remove(part)
+                        except OSError:
+                            pass
+                    if os.path.lexists(dst) and not os.path.lexists(src):
+                        status, error = "done", None
+                    elif os.path.lexists(dst) and os.path.lexists(src):
+                        status, error = "partial", "interrupted while removing the original; both copies are kept"
+                    else:
+                        error = "interrupted before it finished; the original was not touched"
+                elif action == "relocate":
+                    from . import known_folders
+                    name = (source_root or "").split(":", 1)[-1]
+                    if known_folders.current(name) == dst:
+                        status, error = "done", None
+                conn.execute("UPDATE organiser_ops SET status=?, error=? WHERE run_id=? AND seq=?",
+                             (status, error, run_id, seq))
+            conn.execute("""UPDATE organiser_ops SET status='skipped', error='the run was interrupted'
+                            WHERE run_id=? AND status='pending'""", (run_id,))
+            conn.execute("UPDATE organiser_runs SET status='interrupted', finished=? WHERE id=?", (time.time(), run_id))
+            fixed.append(run_id)
+        conn.commit()
+    finally:
+        conn.close()
+    return fixed

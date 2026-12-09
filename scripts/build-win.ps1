@@ -22,7 +22,7 @@
     Requirements:
       - Python 3.11+ in PATH
       - Node.js 18+ in PATH
-      - python -m pip install pyinstaller Pillow (done automatically)
+      - Python packages from backend\requirements-build.lock (exact versions, checked by hash)
       - npm install (done automatically)
 #>
 
@@ -101,8 +101,8 @@ Ok "Tools ready in backend/tools/, search model in backend/models/"
 
 if (-not $SkipTests) {
     Step "Running backend tests"
-    python -m pip install -r "$BackendDir\requirements-dev.txt" --quiet
-    if ($LASTEXITCODE -ne 0) { Die "pip install (requirements-dev.txt) failed." }
+    python -m pip install --require-hashes -r "$BackendDir\requirements-dev.lock" --quiet
+    if ($LASTEXITCODE -ne 0) { Die "pip install (requirements-dev.lock) failed." }
     Set-Location $BackendDir
     python -m pytest -q
     if ($LASTEXITCODE -ne 0) { Set-Location $Root; Die "Backend tests failed." }
@@ -114,10 +114,8 @@ if (-not $SkipTests) {
 
 if (-not $SkipPyInstaller) {
     Step "Installing Python dependencies"
-    python -m pip install -r "$BackendDir\requirements.txt" --quiet
-    if ($LASTEXITCODE -ne 0) { Die "pip install (requirements.txt) failed." }
-    python -m pip install pyinstaller --quiet
-    if ($LASTEXITCODE -ne 0) { Die "pip install pyinstaller failed." }
+    python -m pip install --require-hashes -r "$BackendDir\requirements-build.lock" --quiet
+    if ($LASTEXITCODE -ne 0) { Die "pip install (requirements-build.lock) failed." }
     Ok "Python deps installed"
 
     Step "Compiling Python backend with PyInstaller"

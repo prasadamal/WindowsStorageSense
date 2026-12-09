@@ -118,10 +118,25 @@ _cache = _Cache()
 # App lifecycle
 # ---------------------------------------------------------------------------
 
+def _recover_interrupted_moves() -> None:
+    """After a crash, power cut or forced quit: repair the journals of
+    Organise runs and Files copies/moves, and remove half-written copies."""
+    try:
+        from organiser import executor as _ox
+        _ox.recover(get_connection)
+    except Exception:
+        logger.exception("could not check interrupted organise runs")
+    try:
+        explorer_ops.recover_transfers()
+    except Exception:
+        logger.exception("could not check interrupted copies")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     mark_interrupted_sessions()
+    _recover_interrupted_moves()
     start_scheduler()
     content_search.startup()
     yield
@@ -610,8 +625,13 @@ def api_downloads(stale_days: int = 90):
 
 
 @app.post("/downloads/organize")
-def api_organize_downloads(dry_run: bool = False):
-    return organize_downloads(dry_run=dry_run)
+def api_organize_downloads(dry_run: bool = True):
+    # Preview by default; the real run goes through Organise my PC's engine
+    # (journal, progress at /organiser/status, Undo at /organiser/runs/{id}/undo).
+    try:
+        return organize_downloads(dry_run=dry_run)
+    except RuntimeError as exc:          # another organise run is going
+        raise HTTPException(409, str(exc))
 
 
 @app.post("/downloads/delete-stale")
