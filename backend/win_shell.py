@@ -90,7 +90,8 @@ def _run(script: str, payload: Optional[dict] = None, timeout: float = 15) -> st
     out = subprocess.run(_BASE + [script], capture_output=True, text=True, encoding="utf-8",
                          errors="replace", timeout=timeout, env=env, creationflags=_NO_WINDOW)
     if out.returncode != 0:
-        raise OSError((out.stderr or "PowerShell failed").strip().splitlines()[-1][:300])
+        lines = [l.strip() for l in (out.stderr or "").splitlines() if l.strip()]
+        raise OSError((lines[0] if lines else f"PowerShell exited with {out.returncode}")[:300])
     return out.stdout.strip()
 
 

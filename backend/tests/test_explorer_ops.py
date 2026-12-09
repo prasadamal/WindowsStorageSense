@@ -319,18 +319,19 @@ def test_copy_does_not_follow_junctions(fake_windows):
 
 
 @windows
-def test_shell_verbs_listed(fake_windows):
+def test_shell_verbs_listed(root):
+    # Not fake_windows: PowerShell needs the real SystemRoot and friends.
     import win_shell
-    f = write(fake_windows.documents / "a.txt", b"hello")
+    f = write(root / "a.txt", b"hello")
     verbs = win_shell.list_verbs(str(f))
     assert verbs, "Windows offered no actions for a text file"
     assert all(v["label"].lower() not in win_shell.HIDDEN_VERBS for v in verbs)
 
 
 @windows
-def test_windows_clipboard_round_trip(fake_windows):
+def test_windows_clipboard_round_trip(root):
     import win_shell
-    f = write(fake_windows.documents / "a.txt")
+    f = write(root / "a.txt")
     try:
         win_shell.write_clipboard([str(f)], "cut")
         got = win_shell.read_clipboard()
