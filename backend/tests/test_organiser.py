@@ -24,7 +24,7 @@ def test_settings_defaults_styles_and_rule_cleanup():
     s = cfg.resolve({"layouts": {"photos": "nonsense"}, "destination_folder": "  \\\\  ",
                      "switches": {"skip_recent_days": 9999},
                      "rules": [{"name": "x", "when": {"extensions": ["PDF", ".Docx"], "kinds": ["photos", "bogus"]},
-                                "then": {"action": "explode", "to_role": "games"}}]})
+                                "then": {"action": "explode", "to_role": "spaceship"}}]})
     assert s["layouts"]["photos"] == "year_month" and s["destination_folder"] == "My Files"
     assert s["switches"]["skip_recent_days"] == 365
     r = s["rules"][0]

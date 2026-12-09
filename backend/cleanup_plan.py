@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional
 
+import private_area
 import safety
 
 DAY = 86400
@@ -205,6 +206,13 @@ def build_plan(rows: Iterable[dict], ctx: Ctx, duplicate_extras: Iterable[dict] 
     claimed: set[str] = set()
     found: dict[str, list[dict]] = {r[0]: [] for r in RULES}
     protected_hits: set[str] = set()
+    private_dirs: dict[str, bool] = {}
+
+    def private(path: str) -> bool:
+        folder = os.path.dirname(path)
+        if folder not in private_dirs:
+            private_dirs[folder] = private_area.is_private(folder)
+        return private_dirs[folder]
 
     def eligible(row: dict) -> Optional[str]:
         """Normalised path if the file may be suggested; None otherwise (records protected hits)."""
@@ -212,7 +220,7 @@ def build_plan(rows: Iterable[dict], ctx: Ctx, duplicate_extras: Iterable[dict] 
         norm = safety.normalize(path)
         if not _within(norm, ctx.libraries) or _hidden_part(norm, ctx):
             return None
-        if safety.check_modifiable(path) is not None:
+        if safety.check_modifiable(path) is not None or private(path):
             return None
         if norm in ctx.protected:
             protected_hits.add(norm)
@@ -243,7 +251,7 @@ def build_plan(rows: Iterable[dict], ctx: Ctx, duplicate_extras: Iterable[dict] 
     dup_items = []
     for row in duplicate_extras:
         norm = safety.normalize(row["path"])
-        if norm in claimed or norm in ctx.protected or not _within(norm, ctx.libraries):
+        if norm in claimed or norm in ctx.protected or not _within(norm, ctx.libraries) or private(row["path"]):
             if norm in ctx.protected:
                 protected_hits.add(norm)
             continue

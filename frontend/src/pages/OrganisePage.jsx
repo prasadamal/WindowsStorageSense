@@ -6,17 +6,131 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Check, FolderTree, Gamepad2, HardDrive, Plus, RotateCcw, Sparkles, Trash2, Wand2, X,
+  AlertTriangle, ArrowLeft, ArrowRight, Check, FolderPlus, FolderTree, Gamepad2, HardDrive, Lock, Plus, RotateCcw, Sparkles, Trash2, Wand2, X,
 } from 'lucide-react';
 import api from '../api';
 import { formatBytes } from '../utils';
 import { useToast } from '../components/Toast';
 import { Skeleton } from '../components/Skeleton';
-import { STEPS, confirmText, exampleLayoutPath, isDangerous, progressPercent, ruleSummary, validateRule } from '../organise/organiseUtils.mjs';
+import {
+  SCAN_MODES, STEPS, confirmText, exampleLayoutPath, folderBadge, isDangerous, progressPercent, ruleSummary, validateRule,
+  windowsFoldersText,
+} from '../organise/organiseUtils.mjs';
 
 const ROLE_ICON = { system: '🪟', files: '🗂️', media: '🎞️', games: '🎮', untouched: '🚫' };
-const KIND_ORDER = ['photos', 'screenshots', 'videos', 'music', 'documents', 'archives', 'installers', 'ebooks', 'other'];
-const LAYOUT_NAMES = { year_month: 'By year and month', year: 'By year', flat: 'All together', collection: 'By what they are (Tax, Bills…)', type: 'By type (PDFs, Word…)' };
+const KIND_ORDER = ['photos', 'screenshots', 'videos', 'movies', 'tv', 'music', 'documents', 'archives', 'installers', 'game_installers', 'ebooks', 'other'];
+const LAYOUT_NAMES = { year_month: 'By year and month', year: 'By year', flat: 'All together', collection: 'By what they are (Tax, Bills…)', type: 'By type (PDFs, Word…)', show: 'A folder per show', title: 'A folder per film' };
+
+// ---------------------------------------------------------------------------
+// "What is filling C" and "Keep new files off C"
+// ---------------------------------------------------------------------------
+function SystemDriveCard() {
+  const navigate = useNavigate();
+  const [rep, setRep] = useState(null);
+  useEffect(() => { api.get('/organiser/system-drive').then((r) => setRep(r.data)).catch(() => {}); }, []);
+  if (!rep) return null;
+  const used = rep.total ? Math.round((1 - rep.free / rep.total) * 100) : null;
+  const biggest = Math.max(1, ...rep.folders.map((f) => f.bytes));
+  return (
+    <div className="card mb-4">
+      <h2 className="text-sm font-semibold text-white">What’s filling your Windows drive</h2>
+      {used != null && <p className="mt-1 text-xs text-slate-400">{formatBytes(rep.free)} free of {formatBytes(rep.total)} ({used}% used).
+        {used >= 85 ? ' Windows slows down when its drive is this full.' : ''}</p>}
+      <ul className="mt-2 space-y-1">
+        {rep.folders.map((f) => (
+          <li key={f.path} className="flex items-center gap-2 text-xs text-slate-300">
+            <span className="w-24 flex-shrink-0">{f.name}</span>
+            <span className="h-1.5 flex-1 rounded bg-slate-800"><span className="block h-1.5 rounded bg-brand-500" style={{ width: (f.bytes / biggest) * 100 + '%' }} /></span>
+            <span className="w-20 flex-shrink-0 text-right text-slate-400">{f.complete ? '' : 'over '}{formatBytes(f.bytes)}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-xs text-slate-400">Also slows a PC down: apps that start with Windows, and junk files.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" className="btn-ghost border border-slate-700 px-2 py-1 text-xs" onClick={() => navigate('/startup')}>Startup apps</button>
+        <button type="button" className="btn-ghost border border-slate-700 px-2 py-1 text-xs" onClick={() => navigate('/junk')}>Junk</button>
+        <button type="button" className="btn-ghost border border-slate-700 px-2 py-1 text-xs" onClick={() => navigate('/files')}>Big and old files</button>
+      </div>
+    </div>
+  );
+}
+
+function WindowsFoldersCard({ onStarted }) {
+  const { toast } = useToast();
+  const [data, setData] = useState(null);
+  const [chosen, setChosen] = useState([]);
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    api.get('/organiser/windows-folders').then((r) => {
+      setData(r.data);
+      setChosen(r.data.folders.filter((f) => f.can_move && ['Documents', 'Downloads'].includes(f.name)).map((f) => f.name));
+    }).catch(() => {});
+  }, []);
+  if (!data?.supported || !data.folders.length) return null;
+  const toggle = (name) => { setPreview(null); setChosen((c) => (c.includes(name) ? c.filter((x) => x !== name) : [...c, name])); };
+  const look = async () => {
+    try { setPreview((await api.post('/organiser/windows-folders/plan', { names: chosen })).data); } catch (err) { toast.error(err.message); }
+  };
+  const go = async () => {
+    if (!window.confirm(`Move ${preview.items} items (${formatBytes(preview.bytes)}) and tell Windows the new places?\n\n`
+      + 'Close Word, Outlook and other apps first. If anything is in use, the location stays the same and you can try again. You can undo.')) return;
+    try {
+      await api.post('/organiser/windows-folders/move', { names: chosen, confirm: true });
+      onStarted();
+    } catch (err) { toast.error(err.message); }
+  };
+  return (
+    <div className="card mt-4">
+      <h2 className="text-sm font-semibold text-white">Keep new files off C too</h2>
+      <p className="mt-1 text-xs text-slate-400">Move Windows’ own folders to your files drive, like File Explorer’s “Location → Move”. They keep their names and stay one click away; every app saves there from then on.</p>
+      <div className="mt-2 grid gap-1 sm:grid-cols-2">
+        {data.folders.map((f) => (
+          <label key={f.name} className={`flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm ${f.can_move ? 'text-slate-200' : 'text-slate-500'}`}>
+            <input type="checkbox" className="mt-1" disabled={!f.can_move} checked={chosen.includes(f.name)} onChange={() => toggle(f.name)} />
+            <span className="min-w-0"><span className="block">{f.name}</span>
+              <span className="block truncate text-[11px] text-slate-500" title={f.path || ''}>{f.can_move ? `${f.path} → ${f.target}` : f.reason}</span></span>
+          </label>
+        ))}
+      </div>
+      {chosen.length > 0 && <p className="mt-2 text-xs text-slate-400">{windowsFoldersText(data.folders, chosen)}</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button type="button" className="btn-secondary text-xs" disabled={!chosen.length} onClick={look}>See what moves</button>
+        {preview && <>
+          <span className="text-xs text-slate-300">{preview.items} items · {formatBytes(preview.bytes)}</span>
+          <button type="button" className="btn-primary text-xs" onClick={go} disabled={!preview.folders.length}>Move them now</button>
+        </>}
+      </div>
+    </div>
+  );
+}
+
+// A list of folders with Add (folder picker or typed path) and Remove.
+function FolderList({ folders, onChange, empty, addLabel }) {
+  const [typed, setTyped] = useState('');
+  const add = (f) => { const v = (f || '').trim().replace(/^"|"$/g, ''); if (v && !folders.includes(v)) onChange([...folders, v]); };
+  return (
+    <div>
+      {!folders.length && <p className="text-xs text-slate-500">{empty}</p>}
+      <ul className="space-y-1">
+        {folders.map((f) => (
+          <li key={f} className="flex items-center gap-2 rounded bg-slate-800/60 px-2 py-1 text-xs text-slate-200">
+            <span className="min-w-0 flex-1 truncate" title={f}>{f}</span>
+            <button type="button" aria-label={'Remove ' + f} className="text-slate-400 hover:text-rose-300" onClick={() => onChange(folders.filter((x) => x !== f))}><X className="h-3.5 w-3.5" /></button>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-2 flex gap-2">
+        {window.electron?.pickFolder && (
+          <button type="button" className="btn-ghost flex items-center gap-1 border border-slate-700 px-2 py-1 text-xs"
+            onClick={async () => add(await window.electron.pickFolder())}><FolderPlus className="h-3.5 w-3.5" /> {addLabel}</button>
+        )}
+        <input aria-label="Folder path" className="min-w-0 flex-1 rounded bg-slate-800 p-1 text-xs text-slate-100" placeholder="or paste a folder path"
+          value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { add(typed); setTyped(''); } }} />
+        <button type="button" className="btn-ghost px-2 py-1 text-xs" disabled={!typed.trim()} onClick={() => { add(typed); setTyped(''); }}>Add</button>
+      </div>
+    </div>
+  );
+}
 
 function Stepper({ step, setStep, canGo }) {
   return (
@@ -225,6 +339,7 @@ export default function OrganisePage() {
 
       {step === 0 && (
         <section>
+          <SystemDriveCard />
           <div className="grid gap-3 md:grid-cols-2">
             {setup.drives.map((d) => {
               const role = settings.drive_roles[d.root] || 'untouched';
@@ -254,11 +369,38 @@ export default function OrganisePage() {
             <p className="mt-3 text-xs text-amber-300">No drive is set for “My files”: files will be tidied into folders on the same drive.</p>
           )}
           <p className="mt-3 text-xs text-slate-500">Removable and network drives start as “Don’t use”. Installed games are never moved file by file; the preview explains how to move them with their own launcher.</p>
+          <WindowsFoldersCard onStarted={() => { setStatus({ running: true, state: 'running', kind: 'windows_folders', done: 0 }); setStep(4); }} />
         </section>
       )}
 
       {step === 1 && (
         <section className="grid gap-4 md:grid-cols-2">
+          <div className="card md:col-span-2">
+            <h2 className="mb-2 text-sm font-semibold text-white">How deep should it look?</h2>
+            <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="How deep">
+              {SCAN_MODES.map((m) => (
+                <button key={m.id} type="button" role="radio" aria-checked={settings.scan.mode === m.id}
+                  onClick={() => patch(['scan', 'mode'], m.id)}
+                  className={`rounded-xl border p-3 text-left ${settings.scan.mode === m.id ? 'border-brand-500 bg-brand-600/15' : 'border-slate-700 hover:border-slate-500'}`}>
+                  <p className="text-sm font-medium text-white">{m.title}</p><p className="text-xs text-slate-400">{m.text}</p>
+                </button>
+              ))}
+            </div>
+            {settings.scan.mode !== 'libraries' && (
+              <div className="mt-3">
+                <p className="mb-1 text-xs text-slate-400">{settings.scan.mode === 'deep' ? 'Extra folders to include (optional; they must be on a drive that has a job)' : 'Folders to check (on drives that have a job)'}</p>
+                <FolderList folders={settings.scan.folders} onChange={(v) => patch(['scan', 'folders'], v)}
+                  empty={settings.scan.mode === 'custom' ? 'No folders yet.' : 'None: every drive with a job is checked.'} addLabel="Add folder" />
+              </div>
+            )}
+            <p className="mt-2 text-[11px] text-slate-500">Each folder is looked at as a whole: albums go to Photos, films to Movies, series to TV Shows, courses to Courses, game installers to the games drive. Folders with installed programs or games, tools and projects stay put.</p>
+          </div>
+          <div className="card md:col-span-2">
+            <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-white"><Lock className="h-4 w-4" /> Private folders</h2>
+            <p className="mb-2 text-xs text-slate-400">Folders you pick here move, whole and unchanged, into {settings.destination_folder}\Private on your files drive. Adukku never previews or searches them and hides that folder in File Explorer. Hidden is not locked: for real protection use the encrypted backup or BitLocker.</p>
+            <FolderList folders={settings.private_folders} onChange={(v) => patch(['private_folders'], v)}
+              empty="None." addLabel="Add private folder" />
+          </div>
           <div className="card">
             <h2 className="mb-2 text-sm font-semibold text-white">Folders to organise</h2>
             {sources.map((s) => (
@@ -409,7 +551,7 @@ export default function OrganisePage() {
                   <input type="checkbox" className="mt-0.5" aria-label={'Include ' + o.name} checked={!excluded.has(o.src)}
                     onChange={() => setExcluded((s) => { const n = new Set(s); n.has(o.src) ? n.delete(o.src) : n.add(o.src); return n; })} />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-slate-200" title={o.src}>{o.action === 'recycle' ? <Trash2 className="mr-1 inline h-3 w-3 text-rose-300" /> : null}{o.name}{o.unit ? ` (folder, ${o.file_count} files)` : ''}</p>
+                    <p className="truncate text-slate-200" title={o.src}>{o.action === 'recycle' ? <Trash2 className="mr-1 inline h-3 w-3 text-rose-300" /> : null}{folderBadge(o) && <span className="mr-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">{folderBadge(o)}</span>}{o.name}{o.unit ? ` (${o.file_count} files)` : ''}</p>
                     <p className="truncate text-slate-500" title={o.dst || ''}>{o.action === 'recycle' ? 'Recycle Bin · ' + o.reason : '→ ' + o.dst}</p>
                   </div>
                   <span className="w-16 flex-shrink-0 text-right text-slate-400">{formatBytes(o.size)}</span>
@@ -435,11 +577,12 @@ export default function OrganisePage() {
 
       {step === 4 && status && (
         <section className="card">
-          <h2 className="text-sm font-semibold text-white">{status.running ? (status.kind === 'undo' ? 'Putting things back…' : 'Organising…') : status.state === 'done' ? 'All done' : status.state === 'cancelled' ? 'Stopped' : 'Finished with problems'}</h2>
+          <h2 className="text-sm font-semibold text-white">{status.running ? (status.kind === 'undo' ? 'Putting things back…' : status.kind === 'windows_folders' ? 'Moving Windows folders…' : 'Organising…') : status.state === 'done' && !status.failed ? 'All done' : status.state === 'cancelled' ? 'Stopped' : 'Finished with problems'}</h2>
           <div className="mt-3 h-2 rounded bg-slate-800"><div className="h-2 rounded bg-brand-500 transition-all" style={{ width: progressPercent(status) + '%' }} /></div>
           <p className="mt-2 text-xs text-slate-400">{status.done || 0} of {status.total || 0} · moved {status.moved || 0}{status.recycled ? ` · recycled ${status.recycled}` : ''}{status.skipped ? ` · skipped ${status.skipped}` : ''}{status.failed ? ` · failed ${status.failed}` : ''}</p>
           {status.current && <p className="truncate text-[11px] text-slate-500">{status.current}</p>}
           {status.running && <button type="button" className="btn-ghost mt-3 text-xs" onClick={() => api.post('/organiser/cancel')}>Stop after this file</button>}
+          {status.relocated > 0 && <p className="mt-2 text-xs text-emerald-300">{status.relocated} Windows folder{status.relocated === 1 ? '' : 's'} now live on your files drive. Restart open apps (or the PC) so they notice.</p>}
           {status.kept_both > 0 && <p className="mt-2 text-xs text-amber-300">{status.kept_both} files were in use: they were copied, and the originals were kept.</p>}
           {status.errors?.length > 0 && <ul className="mt-2 list-disc pl-5 text-xs text-rose-300">{status.errors.slice(0, 5).map((e) => <li key={e}>{e}</li>)}</ul>}
         </section>

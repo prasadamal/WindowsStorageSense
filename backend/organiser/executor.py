@@ -24,6 +24,7 @@ import threading
 import time
 from typing import Optional
 
+import private_area
 import safety
 import trash
 
@@ -214,6 +215,7 @@ class Runner:
     def _apply(self, run_id: int, ops: list[dict], remove_empty: bool) -> None:
         conn = self.connect()
         parents, roots = set(), set()
+        unfinished = set()    # source folders that still hold something (for "relocate")
         try:
             for seq, op in enumerate(ops):
                 if self._cancel.is_set():
@@ -221,8 +223,23 @@ class Runner:
                     break
                 self.state["current"] = op["src"]
                 try:
-                    if not _unchanged(op):
+                    if op["action"] == "relocate":
+                        from . import known_folders
+                        name = (op.get("source_root") or "").split(":", 1)[-1]
+                        if op["src"] in unfinished:
+                            self.state["skipped"] += 1
+                            self._mark(conn, run_id, seq, "skipped",
+                                       "some items are still in the old folder (in use?); the location was not changed")
+                            self._fail(f"{name}: not moved, because some items are still in use. Close the apps "
+                                       f"using them and try again, or Undo")
+                        else:
+                            os.makedirs(op["dst"], exist_ok=True)
+                            known_folders.set_location(name, op["dst"])
+                            self.state["relocated"] = self.state.get("relocated", 0) + 1
+                            self._mark(conn, run_id, seq, "done")
+                    elif not _unchanged(op):
                         self.state["skipped"] += 1
+                        unfinished.add(op.get("source_root"))
                         self._mark(conn, run_id, seq, "skipped", "changed or gone since the preview")
                     elif op["action"] == "recycle":
                         res = trash.trash_paths([op["src"]])
@@ -246,14 +263,19 @@ class Runner:
                             self._mark(conn, run_id, seq, "done")
                         else:
                             self.state["kept_both"] += 1
+                            unfinished.add(op.get("source_root"))
                             self._mark(conn, run_id, seq, "copied", "copied; the original is in use and was kept")
                 except Exception as exc:  # one file never stops the run
+                    unfinished.add(op.get("source_root"))
                     self._fail(f"{os.path.basename(op['src'])}: {exc}")
                     self._mark(conn, run_id, seq, "failed", str(exc)[:300])
                 self.state["done"] = seq + 1
                 self.state["bytes_done"] += op["size"]
             if remove_empty and parents:
                 self.state["emptied_folders_removed"] = _remove_emptied(parents, roots, run_id, conn)
+            for op in ops:
+                if op.get("folder_type") == "private" and op.get("dst") and os.path.isdir(op["dst"]):
+                    private_area.mark(os.path.dirname(op["dst"]))
             status = "cancelled" if self.state["state"] == "cancelled" else "done"
             conn.execute("UPDATE organiser_runs SET status=?, finished=? WHERE id=?", (status, time.time(), run_id))
             conn.commit()
@@ -276,6 +298,12 @@ class Runner:
                     break
                 self.state["current"] = op["dst"]
                 try:
+                    if op["action"] == "relocate":
+                        from . import known_folders
+                        known_folders.set_location((op.get("source_root") or "").split(":", 1)[-1], op["src"])
+                        self._mark(conn, run_id, op["seq"], "undone")
+                        self.state["done"] = i + 1
+                        continue
                     if not os.path.lexists(op["dst"]):
                         raise MoveError("no longer where the run put it")
                     if os.path.lexists(op["src"]):
@@ -311,11 +339,11 @@ class Runner:
         conn = self.connect()
         try:
             ensure_tables(conn)
-            rows = conn.execute("""SELECT seq, src, dst, size, unit FROM organiser_ops
-                                   WHERE run_id=? AND action='move' AND status='done' ORDER BY seq DESC""",
-                                (run_id,)).fetchall()
+            rows = conn.execute("""SELECT seq, src, dst, size, unit, action, source_root FROM organiser_ops
+                                   WHERE run_id=? AND action IN ('move', 'relocate') AND status='done'
+                                   ORDER BY seq DESC""", (run_id,)).fetchall()
         finally:
             conn.close()
-        ops = [{"seq": r[0], "src": r[1], "dst": r[2], "size": r[3] or 0, "unit": bool(r[4]), "action": "move"}
-               for r in rows]
+        ops = [{"seq": r[0], "src": r[1], "dst": r[2], "size": r[3] or 0, "unit": bool(r[4]), "action": r[5],
+                "source_root": r[6]} for r in rows]
         return self.start(ops, {}, kind="undo", run_id=run_id)

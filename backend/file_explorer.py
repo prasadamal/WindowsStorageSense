@@ -13,6 +13,7 @@ from datetime import datetime
 
 from safety import check_destination, check_modifiable, normalize, validate_file_name
 from trash import trash_paths
+from private_area import is_private
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +141,7 @@ def list_directory(path: str, show_hidden: bool = False) -> dict:
         "parent": str(p.parent) if p.parent != p else None,
         "total": len(entries),
         "hidden_count": hidden_count,
+        "private": is_private(str(p)),
     }
 
 

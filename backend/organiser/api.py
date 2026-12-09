@@ -17,7 +17,7 @@ import database
 import safety
 from scanner import list_drives
 
-from . import executor, planner, settings as cfg, walk
+from . import executor, known_folders, planner, settings as cfg, walk
 
 router = APIRouter(prefix="/organiser")
 SETTINGS_KEY = "organiser_settings"
@@ -139,11 +139,32 @@ def make_plan(settings: dict) -> dict:
             [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in list_drives()],
             _system_root(), [g.get("install_path") or "" for g in games])
     drives = _drives(roles)
-    sources = [s for s in _sources(settings)
-               if s["on"] and (planner.drive_for(s["path"], drives) or {}).get("role") != "untouched"]
+    def usable(path: str) -> bool:
+        return (planner.drive_for(path, drives) or {}).get("role") != "untouched"
+
+    sources = [dict(s, kind="library") for s in _sources(settings) if s["on"] and usable(s["path"])]
+    scan = settings.get("scan") or {}
+    extra_left = []
+    if scan.get("mode") == "deep":
+        for d in drives:
+            if d["role"] != "untouched" and os.path.isdir(d["root"]):
+                sources.append({"name": d.get("label") or d["root"], "path": d["root"], "kind": "drive"})
+    if scan.get("mode") in ("deep", "custom"):
+        for f in scan.get("folders") or []:
+            problem = None if os.path.isdir(f) else "not found"
+            problem = problem or safety.user_scan_root_problem(f) or (None if usable(f) else "on a drive set to “Don't use”")
+            if problem:
+                extra_left.append({"path": f, "reason": problem})
+            else:
+                sources.append({"name": os.path.basename(f.rstrip("\\/")) or f, "path": f, "kind": "custom"})
+    # Never look inside what is already organised, or inside one source from another.
+    skip = [os.path.join(d["root"], settings["destination_folder"]) for d in drives]
+    library_paths = [s["path"] for s in sources if s["kind"] == "library"]
     sw = settings["switches"]
     items, left = walk.collect(sources, sw.get("keep_folders_together", True), sw.get("use_photo_date", True),
-                               [g.get("install_path") for g in games if g.get("install_path")])
+                               [g.get("install_path") for g in games if g.get("install_path")],
+                               private=settings.get("private_folders") or [], skip=skip + library_paths)
+    left = extra_left + left
     cols = _collections_for([i["path"] for i in items if not i.get("unit") and i["kind"] == "documents"])
     libraries = {s["name"]: s["path"] for s in walk.source_folders(safety.user_home(), os.environ.get("OneDrive"))}
     plan = planner.build_plan(items, drives, settings, safety.user_home(), time.time(), cols, libraries,
@@ -248,3 +269,100 @@ def undo(run_id: int):
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
     return {"undoing": run_id}
+
+
+# ---------------------------------------------------------------------------
+# What is filling the Windows drive
+# ---------------------------------------------------------------------------
+
+def _size_with_budget(path: str, seconds: float) -> tuple[int, bool]:
+    deadline = time.monotonic() + seconds
+    total = 0
+    for dp, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(dp, d))]
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(dp, f)).st_size
+            except OSError:
+                pass
+        if time.monotonic() > deadline:
+            return total, False
+    return total, True
+
+
+@router.get("/system-drive")
+def system_drive():
+    root = _system_root()
+    d = next((x for x in list_drives() if safety.normalize(x["path"]).rstrip("\\") == safety.normalize(root).rstrip("\\")), None)
+    folders = []
+    for s in walk.source_folders(safety.user_home(), os.environ.get("OneDrive"), _shell()):
+        if not safety.normalize(s["path"]).startswith(safety.normalize(root).rstrip("\\") + "\\") and os.name == "nt":
+            continue
+        size, complete = _size_with_budget(s["path"], 1.5)
+        folders.append({"name": s["name"], "path": s["path"], "bytes": size, "complete": complete})
+    folders.sort(key=lambda f: -f["bytes"])
+    return {"root": root, "free": (d or {}).get("free_bytes"), "total": (d or {}).get("total_bytes"),
+            "folders": folders}
+
+
+def _shell() -> dict:
+    try:
+        from content_search.rules import _shell_folders
+        return _shell_folders()
+    except Exception:
+        return {}
+
+
+# ---------------------------------------------------------------------------
+# Moving Windows' Documents, Downloads... folders to the files drive
+# ---------------------------------------------------------------------------
+
+def _windows_folders() -> tuple[list[dict], dict]:
+    settings = cfg.resolve(_stored())
+    roles = settings.get("drive_roles") or {}
+    if not roles:
+        roles = planner.suggest_roles(
+            [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in list_drives()],
+            _system_root(), [g.get("install_path") or "" for g in _games()])
+    files_drive = planner._target_drive(_drives(roles), "files")
+    return known_folders.describe(files_drive, _system_root(), settings["destination_folder"],
+                                  os.environ.get("OneDrive")), settings
+
+
+@router.get("/windows-folders")
+def windows_folders():
+    folders, _ = _windows_folders()
+    return {"folders": folders, "supported": os.name == "nt" or known_folders.backend["get"] is not known_folders._win_get}
+
+
+class FoldersBody(BaseModel):
+    names: list[str]
+    confirm: bool = False
+
+
+def _chosen(names: list[str]) -> list[dict]:
+    folders, _ = _windows_folders()
+    chosen = [f for f in folders if f["name"] in names and f["can_move"]]
+    if not chosen:
+        raise HTTPException(400, "None of these folders can be moved")
+    return chosen
+
+
+@router.post("/windows-folders/plan")
+def windows_folders_plan(body: FoldersBody):
+    p = known_folders.plan(_chosen(body.names))
+    return {"items": p["items"], "bytes": p["bytes"], "left_alone": p["left_alone"],
+            "folders": [o for o in p["ops"] if o["action"] == "relocate"]}
+
+
+@router.post("/windows-folders/move")
+def windows_folders_move(body: FoldersBody):
+    if not body.confirm:
+        raise HTTPException(400, "Confirm first")
+    p = known_folders.plan(_chosen(body.names))
+    summary = {"kind": "windows_folders", "folders": body.names, "bytes": p["bytes"], "items": p["items"]}
+    try:
+        run_id = runner().start(p["ops"], summary, remove_empty=False)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    return {"run_id": run_id, "operations": len(p["ops"])}

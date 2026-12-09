@@ -24,7 +24,8 @@ from typing import Iterable, Optional
 import safety
 from content_search.rules import is_secret_file, skip_dir_name
 
-from .classify import kind_of, name_date, never_touch, photo_taken
+from .classify import VIDEO_EXTS, kind_of, name_date, never_touch, photo_taken
+from .understand import SPLIT_PART, folder_type, is_game_installer_file, video_kind
 
 LIBRARY_SOURCES = ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music")
 DEFAULT_ON = ("Documents", "Downloads", "Pictures", "Videos", "Music")
@@ -38,7 +39,13 @@ APP_FOLDER_PATTERNS = (
     "saved pictures", "anydesk", "teamviewer", "bluestacks*", "android*", "virtual machines", "vmware*", "virtualbox vms",
     "adobe", "autodesk", "matlab", "fl studio", "image-line", "native instruments", "steam", "battle.net", "riot games",
     "nvidia*", "amd", "intel", "dell", "hp", "lenovo", "asus", "acer", "msi", "corsair", "logitech", "razer",
+    "steamlibrary", "xboxgames", "gog games", "epicgames", "riot games", "ea games", "windowsapps", "wpsystem",
 )
+# At the root of a drive (deep check) these are Windows', programs' or the drive's own.
+DRIVE_ROOT_SKIP = ("$*", "system volume information", "recovery", "perflogs", "program files*", "programdata",
+                   "windows", "windows.old", "users", "documents and settings", "msocache", "boot", "efi", "esd",
+                   "intel", "amd", "nvidia", "drivers", "onedrivetemp", "config.msi", "msdownld.tmp", "temp", "tmp",
+                   "inetpub", "xampp", "wamp*", "python*", "cygwin*", "msys*", "android", "flutter", "src", "dev")
 PROJECT_MARKERS = frozenset({".git", ".hg", ".svn", "package.json", "pyproject.toml", "setup.py", "requirements.txt",
                              "cargo.toml", "go.mod", "pom.xml", "build.gradle", "cmakelists.txt", "makefile",
                              "node_modules", ".vscode", ".idea", "gemfile", "composer.json", ".venv", "venv"})
@@ -114,10 +121,13 @@ def folder_problem(path: str, name: str, game_dirs: Iterable[str] = ()) -> Optio
 
 
 def _folder_stats(path: str, limit: int = 200_000) -> dict:
-    size = count = 0
+    size = count = parts = exes = 0
     latest = 0.0
     kinds: dict[str, int] = {}
     blocked = None
+    program_dir = None
+    top_names: list[str] = []
+    video_names: list[str] = []
     stack = [path]
     while stack:
         cur = stack.pop()
@@ -127,6 +137,13 @@ def _folder_stats(path: str, limit: int = 200_000) -> dict:
         except OSError:
             blocked = blocked or "part of it can't be read"
             continue
+        if cur == path:
+            top_names = [e.name for e in entries[:400]]
+        low_names = {e.name.casefold() for e in entries}
+        if program_dir is None and cur != path and (
+                low_names & GAME_MARKERS or (any(n.endswith(".exe") for n in low_names)
+                                            and any(n.endswith(".dll") for n in low_names))):
+            program_dir = cur
         for e in entries:
             if is_link(e):
                 blocked = blocked or "contains a link or junction"
@@ -149,17 +166,73 @@ def _folder_stats(path: str, limit: int = 200_000) -> dict:
             latest = max(latest, st.st_mtime)
             k = kind_of(e.name, cur)
             kinds[k] = kinds.get(k, 0) + st.st_size
+            if SPLIT_PART.search(e.name):
+                parts += 1
+            if e.name.casefold().endswith((".exe", ".com", ".bat", ".cmd", ".ps1")):
+                exes += 1
+            if os.path.splitext(e.name)[1].lower() in VIDEO_EXTS and len(video_names) < 60:
+                video_names.append(e.name)
             if count > limit:
-                return {"size": size, "count": count, "latest": latest, "kinds": kinds, "blocked": "too many files to move as one"}
-    return {"size": size, "count": count, "latest": latest, "kinds": kinds, "blocked": blocked}
+                return {"size": size, "count": count, "latest": latest, "kinds": kinds,
+                        "blocked": "too many files to move as one", "top_names": top_names}
+    return {"size": size, "count": count, "latest": latest, "kinds": kinds, "blocked": blocked,
+            "top_names": top_names, "video_names": video_names, "parts": parts, "program_dir": program_dir,
+            "programs": exes}
+
+
+def _within(path: str, roots: Iterable[str]) -> bool:
+    n = safety.normalize(path)
+    return any(n == safety.normalize(r) or n.startswith(safety.normalize(r).rstrip("\\") + "\\") for r in roots)
+
+
+def _is_drive_root(path: str) -> bool:
+    p = path.rstrip("\\/")
+    return len(p) == 2 and p[1] == ":" or os.path.dirname(path.rstrip("\\/")) == path.rstrip("\\/") or path in ("/",)
+
+
+# Folders that are only a category ("C:\\Movies", "Downloads\\TV Shows"): opened up so
+# what is inside is filed one by one (no "Movies\\Movies\\...").
+CONTAINER_NAMES = frozenset({"movies", "films", "movie", "film", "tv shows", "tv", "series", "web series", "shows",
+                             "photos", "pictures", "images", "music", "songs", "videos", "documents", "docs",
+                             "books", "ebooks", "courses", "games setup", "game setups", "game installers",
+                             "installers", "setups", "software", "new folder"})
+
+
+def _path_dirs() -> list[str]:
+    return [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
 
 
 def collect(sources: list[dict], keep_folders_together: bool = True, use_photo_date: bool = True,
-            game_dirs: Iterable[str] = ()) -> tuple[list[dict], list[dict]]:
-    """Returns (items, left_alone). Each item: path, name, size, mtime, date, kind, source, rel, unit."""
+            game_dirs: Iterable[str] = (), private: Iterable[str] = (), skip: Iterable[str] = ()
+            ) -> tuple[list[dict], list[dict]]:
+    """Returns (items, left_alone). Each item: path, name, size, mtime, date, kind, source, rel, unit
+    (+ folder_type for whole folders, show/title for TV and movies).
+
+    ``sources``: {name, path, kind} with kind "library", "drive" (a whole drive,
+    deep check) or "custom" (a folder the user picked). ``private``: folders the
+    user marked private (each becomes one item). ``skip``: folders never
+    looked into (the organised "My Files" folders, other sources)."""
     items: list[dict] = []
     left: list[dict] = []
     game_dirs = list(game_dirs)
+    private = [p for p in private if p and os.path.isdir(p)]
+    skip = list(skip)
+
+    for p in private:
+        problem = safety.user_scan_root_problem(p) or safety.check_modifiable(p)
+        if problem:
+            left.append({"path": p, "reason": f"private folder can't be moved: {problem}"})
+            continue
+        stats = _folder_stats(p)
+        if stats.get("program_dir"):
+            left.append({"path": p, "reason": "private folder holds an installed program"})
+            continue
+        items.append({"path": p, "name": os.path.basename(p.rstrip("\\/")), "size": stats["size"],
+                      "mtime": stats["latest"], "date": stats["latest"], "kind": "other", "source": "Private",
+                      "source_root": os.path.dirname(p.rstrip("\\/")), "rel": "", "unit": True,
+                      "file_count": stats["count"], "folder_type": "private"})
+    fence = private + skip      # never look inside these from the sources
+    on_path = _path_dirs()
 
     def add_file(e: os.DirEntry, src: dict, rel: str) -> None:
         if never_touch(e.name) or is_secret_file(e.name):
@@ -177,18 +250,30 @@ def collect(sources: list[dict], keep_folders_together: bool = True, use_photo_d
         except OSError:
             return
         kind = kind_of(e.name, os.path.dirname(e.path))
+        extra = {}
+        if kind == "videos":
+            vk = video_kind(e.name, st.st_size)
+            if vk:
+                kind = vk["kind"]
+                extra = {k: v for k, v in vk.items() if k != "kind"}
+        elif kind in ("installers", "archives", "other") and is_game_installer_file(e.name):
+            kind = "game_installers"
         date = None
         if kind in ("photos", "screenshots", "videos"):
             # best first: when the camera says it was taken, then a date in the name, then the file date
             date = (photo_taken(e.path) if use_photo_date and kind == "photos" else None) or name_date(e.name)
         date = date or st.st_mtime
         items.append({"path": e.path, "name": e.name, "size": st.st_size, "mtime": st.st_mtime, "date": date,
-                      "kind": kind, "source": src["name"], "source_root": src["path"], "rel": rel, "unit": False})
+                      "kind": kind, "source": src["name"], "source_root": src["path"], "rel": rel, "unit": False,
+                      **extra})
 
     for src in sources:
         root = src["path"]
-        if safety.user_scan_root_problem(root) or not os.path.isdir(root):
+        is_drive = src.get("kind") == "drive"
+        if (not is_drive and safety.user_scan_root_problem(root)) or not os.path.isdir(root):
             continue
+        root_n = safety.normalize(root)
+        others = [f for f in fence if safety.normalize(f) != root_n]
         stack = [(root, "")]
         while stack:
             folder, rel = stack.pop()
@@ -207,10 +292,23 @@ def collect(sources: list[dict], keep_folders_together: bool = True, use_photo_d
                 except OSError:
                     continue
                 if not is_dir:
+                    if is_drive and folder == root and safety.check_modifiable(e.path):
+                        continue
                     add_file(e, src, rel)
                     continue
                 a = _attrs(e)
                 if a == -1 or a & (_HIDDEN | _SYSTEM):
+                    continue
+                if _within(e.path, others) or any(_within(f, [e.path]) for f in others):
+                    continue           # private, already organised, or another source inside it
+                if is_drive and folder == root:
+                    low = e.name.casefold()
+                    if any(fnmatch.fnmatchcase(low, p) for p in DRIVE_ROOT_SKIP) or \
+                            safety.check_modifiable(e.path) or safety.user_scan_root_problem(e.path):
+                        continue
+                if keep_folders_together and e.name.casefold() in CONTAINER_NAMES and \
+                        safety.normalize(e.path) != root_n:
+                    stack.append((e.path, os.path.join(rel, e.name) if rel else e.name))
                     continue
                 problem = folder_problem(e.path, e.name, game_dirs)
                 if problem:
@@ -223,10 +321,22 @@ def collect(sources: list[dict], keep_folders_together: bool = True, use_photo_d
                         continue
                     if not stats["count"]:
                         continue
+                    ftype = folder_type(e.name, stats)
+                    if stats.get("program_dir") and ftype != "game_installer":
+                        left.append({"path": e.path, "reason": "has an installed program or game inside "
+                                     "(moving it would break it)"})
+                        continue
+                    if src.get("kind") != "library" and ftype != "game_installer" and (
+                            stats.get("programs") or any(_within(p, [e.path]) for p in on_path)):
+                        # Outside the user's own folders, tools like C:\\ffmpeg are found by their place.
+                        left.append({"path": e.path, "reason": "has programs or scripts inside (other software may "
+                                     "rely on where it is)"})
+                        continue
                     main_kind = max(stats["kinds"], key=stats["kinds"].get) if stats["kinds"] else "other"
                     items.append({"path": e.path, "name": e.name, "size": stats["size"], "mtime": stats["latest"],
                                   "date": stats["latest"], "kind": main_kind, "source": src["name"],
-                                  "source_root": root, "rel": rel, "unit": True, "file_count": stats["count"]})
+                                  "source_root": root, "rel": rel, "unit": True, "file_count": stats["count"],
+                                  "folder_type": ftype})
                 else:
                     stack.append((e.path, os.path.join(rel, e.name) if rel else e.name))
     return items, left

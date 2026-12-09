@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+import private_area
 from typing import Optional
 
 from file_kinds import kind_of
@@ -327,7 +328,7 @@ class SearchService:
         # 1. scanning
         candidates: list[tuple[str, int, float, bool]] = []
         for root in settings["folders"]:
-            if rules.root_problem(root) or not os.path.isdir(root):
+            if rules.root_problem(root) or not os.path.isdir(root) or private_area.is_private(root):
                 continue
             stack = [root]
             while stack:

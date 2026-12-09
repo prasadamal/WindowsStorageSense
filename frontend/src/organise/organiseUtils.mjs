@@ -4,7 +4,33 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const KIND_WORDS = {
   photos: 'photos', screenshots: 'screenshots', videos: 'videos', music: 'music', documents: 'documents',
   archives: 'zip/rar files', installers: 'installers', ebooks: 'e-books', other: 'other files',
+  movies: 'movies', tv: 'TV episodes', game_installers: 'game installers',
 };
+
+// What a whole folder was recognised as (shown as a badge in the preview).
+export const FOLDER_BADGES = {
+  game_installer: '🎮 Game installer', tv: '📺 TV show', movie: '🎬 Movie', album: '🖼️ Photo album',
+  music: '🎵 Music album', course: '🎓 Course', documents: '📄 Documents', mixed: '📁 Folder', private: '🔒 Private',
+};
+
+export function folderBadge(op) {
+  if (!op?.unit) return null;
+  return FOLDER_BADGES[op.folder_type] || FOLDER_BADGES.mixed;
+}
+
+export const SCAN_MODES = [
+  { id: 'libraries', title: 'My folders', text: 'Documents, Downloads, Pictures, Videos and Music (as ticked below).' },
+  { id: 'deep', title: 'Deep check: every drive', text: 'Also every folder on each drive that has a job, except Windows, programs, installed games and tools.' },
+  { id: 'custom', title: 'Custom', text: 'My folders, plus folders you pick.' },
+];
+
+// Windows' own folders that can move to the files drive, in plain words.
+export function windowsFoldersText(folders, chosen) {
+  const go = folders.filter((f) => f.can_move && chosen.includes(f.name));
+  if (!go.length) return '';
+  const target = go[0].target.replace(/\\[^\\]+$/, '');
+  return `${list(go.map((f) => f.name))} will live in ${target}. They keep their names everywhere in Windows, so new files go there instead of C.`;
+}
 
 // "Photos/{year}/{month} {month_name}" -> "Photos\2026\03 March" (an example for the UI)
 export function exampleLayoutPath(template, now = new Date(), type = 'PDFs', collection = 'Tax') {
@@ -12,6 +38,7 @@ export function exampleLayoutPath(template, now = new Date(), type = 'PDFs', col
   const m = String(now.getMonth() + 1).padStart(2, '0');
   return template.replaceAll('{year}', y).replaceAll('{month}', m).replaceAll('{month_name}', MONTHS[now.getMonth()])
     .replaceAll('{type}', type).replaceAll('{collection}', collection).replaceAll('{source}', 'Downloads')
+    .replaceAll('{show}', 'Breaking Bad').replaceAll('{title}', 'Inception')
     .split('/').join('\\');
 }
 
@@ -38,7 +65,8 @@ export function ruleSummary(rule) {
   if (t.action === 'recycle') then = 'send to the Recycle Bin';
   if (t.action === 'move') {
     then = t.folder ? `put in ${t.folder.split('/').join('\\')}` : t.to_role === 'media' ? 'put on the media drive'
-      : t.to_role === 'system' ? 'keep on this drive, tidied' : t.to_role === 'files' ? 'put on the files drive' : 'organise';
+      : t.to_role === 'system' ? 'keep on this drive, tidied' : t.to_role === 'files' ? 'put on the files drive'
+        : t.to_role === 'games' ? 'put on the games drive' : 'organise';
   }
   const first = bits[0].charAt(0).toUpperCase() + bits[0].slice(1);
   return [first, ...bits.slice(1)].join(', ') + ' → ' + then;

@@ -129,6 +129,8 @@ def skip_dir(entry: os.DirEntry, excluded: Iterable[str]) -> bool:
         return True
     if _hidden(entry):
         return True
+    if os.path.isfile(os.path.join(entry.path, ".adukku-private")):
+        return True    # the user's Private folder (private_area.py)
     if safety.is_protected_tree(entry.path, resolve=False):
         return True
     return is_excluded(entry.path, excluded)

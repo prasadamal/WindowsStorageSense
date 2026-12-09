@@ -17,7 +17,68 @@ The app suggests jobs: the Windows drive keeps lean; with two or more other
 drives, the one that already has games (or the biggest) is for games and the
 next is for your files. Change any of them.
 
+**What's filling your Windows drive** (top of the first step) shows how full C
+is and how big Downloads, Videos, Pictures and the others are, with links to
+Startup apps and Junk. Those two often make a PC slow too.
+
+**Keep new files off C too** (bottom of the first step) moves Windows' own
+Documents, Downloads, Pictures, Videos and Music folders to your files drive,
+like File Explorer's *Properties → Location → Move*:
+
+- They keep their names everywhere: in File Explorer, Save dialogs and every
+  app. They just live on E (as `E:\My Files\Documents`, `...\Downloads`,
+  `...\Photos`...), so new downloads stop filling C.
+- Everything inside moves too, checked byte for byte. A name already taken on
+  E gets " (2)"; nothing is mixed or replaced.
+- Only when everything moved does Windows get the new place. If a file is in
+  use (Outlook's mail file, an open Word document), the place stays the same.
+  The app tells you what to close, and you try again or Undo.
+- Folders kept by OneDrive are left to OneDrive's own settings.
+- Undo tells Windows the old place again and moves everything back.
+- Restart open apps (or the PC) afterwards so they notice.
+
 ## 2. Choose what to organise
+
+**How deep should it look?**
+
+- **My folders**: Documents, Downloads, Pictures, Videos and Music (as ticked).
+- **Deep check: every drive**: also every folder at the top of each drive that
+  has a job (C included). Left alone: Windows, Program Files, Users,
+  ProgramData, drivers and recovery folders; anything with an installed
+  program or game inside; folders with programs or scripts in them (tools like
+  `C:\ffmpeg`, which other software finds by its place) or listed in Windows'
+  PATH; projects; and the "My Files" folders already organised.
+- **Custom**: your folders plus folders you pick.
+
+**Each folder is looked at as a whole**, and goes where it belongs (its
+inside stays exactly as it was):
+
+| Recognised as | How | Goes to |
+|---|---|---|
+| Game installer | a setup.exe with .bin parts, an .iso, `_Redist`; GOG `setup_..._(12345).exe`; repack names | `My Files\Game installers` on the **games** drive |
+| Movie | mostly video, film-style name: `Name (2014)`, `Name.2014.1080p`, BluRay, WEBRip… | `Movies` |
+| TV show | `S01E02`, `1x02`, `Season 2` | `TV Shows` |
+| Course | numbered lessons, or "course", "tutorial", "Udemy" in the name | `Courses` |
+| Photo album | mostly photos | `Photos\Albums` |
+| Music album | mostly music | `Music` |
+| Documents | mostly documents | `Documents` |
+| Anything else | mixed | next to its library (`Documents`, `Downloads`…) |
+
+A folder that is only a category (`C:\Movies`, `Downloads\TV Shows`,
+`New folder`) is opened up, and what's inside is filed one by one, so you never
+get `Movies\Movies`. Loose files are recognised too: `Breaking.Bad.S02E03.mkv`
+goes to `TV Shows\Breaking Bad`, a film file (200 MB or more, film-style name) to
+`Movies`, a GOG or repack installer to `Game installers`. Phone clips
+(`VID_2024...`) and holiday folders ("Goa 2023") stay videos and albums, not films.
+
+**Private folders.** Folders you add here move, whole and unchanged, into
+`My Files\Private` on the files drive. No rule ever touches them (not even
+"send to the Recycle Bin"). Adukku never indexes them for search, never makes
+picture previews of them, never suggests them in Make room, and gives the
+Private folder the Windows "hidden" mark. Hidden is not locked: anyone who
+shows hidden items can open it. For real protection use the encrypted backup
+or BitLocker. Adukku doesn't try to guess what is private by looking at your
+pictures.
 
 Your library folders: Documents, Downloads, Pictures, Videos and Music are on
 by default; Desktop is off (many people like their Desktop as it is). Ground
@@ -100,7 +161,10 @@ use and a link to the Uninstaller.
 
 - Apps that remember recent files (Word's recent list, shortcuts) will not find
   moved files at their old place.
-- The app does not change where Windows thinks your Documents or Pictures
-  folder is (Properties > Location). That is a possible later option.
+- Recognising movies, shows, courses and game installers works from names and
+  what a folder holds, not by watching videos. Odd names can land in the
+  wrong place; the preview shows every destination, so untick anything wrong.
+- A game you downloaded but never installed is only recognised when it looks
+  like an installer (setup + parts, .iso, GOG/repack names).
 - Dates: photo dates come from the camera when present; videos use a date in
   the name or the file date.

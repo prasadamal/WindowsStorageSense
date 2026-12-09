@@ -20,6 +20,12 @@ and the app updates itself from GitHub Releases. Not yet tried by a person on
 a real PC: Windows clipboard sharing, More Windows options, Windows
 Properties, Win+E, real drag into other apps, and a real update from one
 release to the next (needs two tagged releases).
+Organise my PC can now check whole drives (deep check) or chosen folders,
+recognises movies, TV shows, courses, albums and game installers, keeps
+private folders out of sight, and can move Windows' Documents/Downloads/
+Pictures/Videos/Music folders to the files drive. Changing those Windows
+folder locations (SHSetKnownFolderPath) has only been tested with a stand-in,
+not on a real Windows PC yet.
 
 ## Find by what's inside (branch `claude/content-search`, built on PR #17)
 

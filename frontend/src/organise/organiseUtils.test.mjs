@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmText, exampleLayoutPath, isDangerous, progressPercent, ruleSummary, validateRule } from './organiseUtils.mjs';
+import { confirmText, exampleLayoutPath, folderBadge, isDangerous, progressPercent, ruleSummary, validateRule, windowsFoldersText } from './organiseUtils.mjs';
 
 test('exampleLayoutPath fills placeholders', () => {
   const now = new Date(2026, 2, 9);
@@ -39,4 +39,20 @@ test('confirmText and progress', () => {
   assert.equal(confirmText({ by_action: { move: { count: 0 }, recycle: { count: 0 } } }), '');
   assert.equal(progressPercent({ bytes_done: 50, bytes_total: 200 }), 25);
   assert.equal(progressPercent({ state: 'done', bytes_total: 0 }), 100);
+});
+
+test('folder badges and Windows folders text', () => {
+  assert.equal(folderBadge({ unit: true, folder_type: 'movie' }), '🎬 Movie');
+  assert.equal(folderBadge({ unit: true }), '📁 Folder');
+  assert.equal(folderBadge({ unit: false, folder_type: 'movie' }), null);
+  const folders = [
+    { name: 'Documents', can_move: true, target: 'E:\\My Files\\Documents' },
+    { name: 'Downloads', can_move: true, target: 'E:\\My Files\\Downloads' },
+    { name: 'Music', can_move: false },
+  ];
+  assert.equal(windowsFoldersText(folders, ['Documents', 'Downloads', 'Music']),
+    'Documents and Downloads will live in E:\\My Files. They keep their names everywhere in Windows, so new files go there instead of C.');
+  assert.equal(windowsFoldersText(folders, []), '');
+  assert.equal(exampleLayoutPath('TV Shows/{show}'), 'TV Shows\\Breaking Bad');
+  assert.match(ruleSummary({ when: { kinds: ['game_installers'] }, then: { action: 'move', to_role: 'games' } }), /^Game installers → put on the games drive$/);
 });

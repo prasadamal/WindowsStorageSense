@@ -16,8 +16,10 @@ ROLES = {
     "untouched": "Don't use this drive",
 }
 
-KINDS = ("photos", "screenshots", "videos", "music", "documents", "archives", "installers", "ebooks", "other")
-KIND_LABELS = {"photos": "Photos", "screenshots": "Screenshots", "videos": "Videos", "music": "Music",
+KINDS = ("photos", "screenshots", "videos", "movies", "tv", "music", "documents", "archives", "installers",
+         "game_installers", "ebooks", "other")
+KIND_LABELS = {"photos": "Photos", "screenshots": "Screenshots", "videos": "Videos", "movies": "Movies",
+               "tv": "TV shows", "game_installers": "Game installers", "music": "Music",
                "documents": "Documents", "archives": "Archives", "installers": "Installers",
                "ebooks": "E-books", "other": "Other files"}
 
@@ -26,6 +28,9 @@ LAYOUTS = {
     "photos": {"year_month": "Photos/{year}/{month} {month_name}", "year": "Photos/{year}", "flat": "Photos"},
     "screenshots": {"year": "Photos/Screenshots/{year}", "flat": "Photos/Screenshots"},
     "videos": {"year": "Videos/{year}", "year_month": "Videos/{year}/{month} {month_name}", "flat": "Videos"},
+    "movies": {"flat": "Movies", "title": "Movies/{title}"},
+    "tv": {"show": "TV Shows/{show}", "flat": "TV Shows"},
+    "game_installers": {"flat": "Game installers"},
     "music": {"flat": "Music", "year": "Music/{year}"},
     "documents": {"collection": "Documents/{collection}", "type": "Documents/{type}",
                   "year": "Documents/{year}", "flat": "Documents"},
@@ -39,7 +44,8 @@ DEFAULTS: dict = {
     "drive_roles": {},                 # "D:\\": "games" ... (empty = suggested roles)
     "sources": None,                   # None = Desktop off, Documents, Downloads, Pictures, Videos, Music on
     "destination_folder": "My Files",  # created at the root of the target drive
-    "layouts": {"photos": "year_month", "screenshots": "year", "videos": "year", "music": "flat",
+    "layouts": {"photos": "year_month", "screenshots": "year", "videos": "year", "movies": "flat", "tv": "show",
+                "game_installers": "flat", "music": "flat",
                 "documents": "collection", "archives": "flat", "installers": "flat", "ebooks": "flat",
                 "other": "flat"},
     "switches": {
@@ -52,6 +58,13 @@ DEFAULTS: dict = {
         "use_photo_date": True,        # date taken (EXIF) instead of file date for photos
     },
     "rules": [],                       # custom rules, first match wins (see RULE_TEMPLATE)
+    # What to look at: "libraries" (Documents, Downloads... as chosen in sources),
+    # "deep" (also every drive given a job, except Windows, programs and games),
+    # "custom" (also the folders listed here).
+    "scan": {"mode": "libraries", "folders": []},
+    # Folders the user marked private: moved whole to My Files\Private, never
+    # previewed, never searched, hidden in File Explorer.
+    "private_folders": [],
 }
 
 RULE_TEMPLATE = {
@@ -121,7 +134,7 @@ def normalise_rule(rule: dict) -> dict:
     r["then"]["action"] = r["then"].get("action") if r["then"].get("action") in ("keep", "move", "recycle") else "keep"
     r["when"]["extensions"] = [e.lower() if e.startswith(".") else "." + e.lower() for e in r["when"].get("extensions") or [] if e]
     r["when"]["kinds"] = [k for k in r["when"].get("kinds") or [] if k in KINDS]
-    if r["then"].get("to_role") not in (None, "files", "media", "system"):
+    if r["then"].get("to_role") not in (None, "files", "media", "games", "system"):
         r["then"]["to_role"] = None
     return r
 
@@ -137,4 +150,8 @@ def resolve(stored: Optional[dict], style: Optional[str] = None) -> dict:
     sw = s["switches"]
     sw["skip_recent_days"] = max(0, min(365, int(sw.get("skip_recent_days") or 0)))
     s["destination_folder"] = (str(s.get("destination_folder") or "My Files").strip().strip("\\/") or "My Files")[:60]
+    scan = s.get("scan") or {}
+    s["scan"] = {"mode": scan.get("mode") if scan.get("mode") in ("libraries", "deep", "custom") else "libraries",
+                 "folders": [str(f) for f in scan.get("folders") or [] if f][:50]}
+    s["private_folders"] = [str(f) for f in s.get("private_folders") or [] if f][:50]
     return s

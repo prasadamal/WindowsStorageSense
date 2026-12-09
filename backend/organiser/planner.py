@@ -28,6 +28,7 @@ import safety
 
 from .classify import date_parts, doc_type
 from .settings import KIND_LABELS, LAYOUTS
+from .understand import FOLDER_PLACES, FOLDER_TYPE_LABELS
 
 DAY = 86400
 RESERVE_FRACTION = 0.05
@@ -67,7 +68,8 @@ def _target_drive(drives: list[dict], role: str) -> Optional[dict]:
 def fill(template: str, item: dict, collections: list[str]) -> list[str]:
     parts = date_parts(item["date"])
     values = {**parts, "type": doc_type(item["name"]), "source": item.get("source", ""),
-              "collection": collections[0] if collections else doc_type(item["name"])}
+              "collection": collections[0] if collections else doc_type(item["name"]),
+              "show": item.get("show") or "Other shows", "title": item.get("title") or "Other films"}
     out = []
     for seg in template.split("/"):
         try:
@@ -134,12 +136,18 @@ def build_plan(items: Iterable[dict], drives: list[dict], settings: dict, home: 
     ops: list[dict] = []
     recent_cut = now - sw.get("skip_recent_days", 7) * DAY
 
+    def default_role(kind: str) -> str:
+        if kind in ("photos", "screenshots", "videos", "music", "movies", "tv"):
+            return "media"
+        return "games" if kind == "game_installers" else "files"
+
     def base_for(kind: str, role: Optional[str]) -> tuple[Optional[str], bool]:
         """(folder under which the layout path goes, cross-drive?)"""
         if role == "system":
             return None, False   # "keep on this PC's drive": tidy inside the user's own library folders
         if move_drives:
-            drive = _target_drive(drives, role or ("media" if kind in ("photos", "screenshots", "videos", "music") else "files"))
+            want = role or default_role(kind)
+            drive = _target_drive(drives, want) or (_target_drive(drives, "files") if want == "games" else None)
             if drive is not None:
                 return join(drive["root"], clean_segment(settings["destination_folder"])), True
         return None, False
@@ -148,7 +156,14 @@ def build_plan(items: Iterable[dict], drives: list[dict], settings: dict, home: 
         kind = item["kind"]
         base, _ = base_for(kind, role)
         if item.get("unit"):
-            rel = [UNIT_FOLDER.get(item.get("source"), "Folders"), clean_segment(item["name"])]
+            place = FOLDER_PLACES.get(item.get("folder_type") or "")
+            if place and not folder:
+                base, _ = base_for(kind, role or place[1])
+                rel = [clean_segment(x) for x in place[0].split("/")] + [clean_segment(item["name"])]
+            elif folder:
+                rel = fill(folder, item, cols) + [clean_segment(item["name"])]
+            else:
+                rel = [UNIT_FOLDER.get(item.get("source"), "Folders"), clean_segment(item["name"])]
             if base is None:
                 return None      # folders already in a library stay put when tidying in place
             return join(base, *rel)
@@ -165,13 +180,16 @@ def build_plan(items: Iterable[dict], drives: list[dict], settings: dict, home: 
     for item in items:
         cols = collections.get(item["path"], [])
         op = {"src": item["path"], "name": item["name"], "size": item["size"], "kind": item["kind"],
+              "folder_type": item.get("folder_type"),
               "unit": item.get("unit", False), "file_count": item.get("file_count", 1),
               "source": item.get("source"), "dst": None, "action": "keep", "rule": None, "reason": None,
               "mtime": item["mtime"], "source_root": item.get("source_root"), "src_drive": (drive_for(item["path"], drives) or {}).get("root")}
         decision = None
-        if item["mtime"] > recent_cut:
+        if item.get("folder_type") == "private":
+            decision = ("move", None, None, "private folder")   # chosen by the user; no rule applies
+        elif item["mtime"] > recent_cut:
             decision = ("keep", None, None, "changed in the last %d days" % sw.get("skip_recent_days", 7))
-        if decision is None:
+        if decision is None and not (item.get("unit") and item.get("folder_type") == "private"):
             for rule in settings.get("rules", []):
                 if rule.get("enabled", True) and _matches(rule["when"], item, cols, now):
                     t = rule["then"]
@@ -183,7 +201,8 @@ def build_plan(items: Iterable[dict], drives: list[dict], settings: dict, home: 
         if decision is None and item["kind"] == "other" and not sw.get("organise_other") and not item.get("unit"):
             decision = ("keep", None, None, "unknown file type")
         if decision is None:
-            decision = ("move", None, None, "organise " + KIND_LABELS[item["kind"]].lower())
+            what = FOLDER_TYPE_LABELS.get(item.get("folder_type") or "") if item.get("unit") else None
+            decision = ("move", None, None, "organise " + (what or KIND_LABELS.get(item["kind"], "files")).lower())
 
         action, role, folder, reason = decision
         op["reason"] = reason
@@ -195,7 +214,8 @@ def build_plan(items: Iterable[dict], drives: list[dict], settings: dict, home: 
         elif action == "move":
             dst = dest_for(item, cols, role, folder)
             if dst is None:
-                op["reason"] = "already in its library folder"
+                op["reason"] = ("folders stay where they are when nothing moves to another drive"
+                                if item.get("unit") else "already in its library folder")
             elif safety.normalize(os.path.dirname(dst)) == safety.normalize(os.path.dirname(item["path"])):
                 op["reason"] = "already in the right place"
             elif safety.check_destination(dst) or safety.check_modifiable(item["path"]):
