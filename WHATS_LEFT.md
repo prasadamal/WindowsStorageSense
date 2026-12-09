@@ -12,6 +12,8 @@ actual NSIS artifact and checks that it starts with its bundled backend.
 **Not yet a public release:** advanced format and workflow tests on Windows;
 final name and app license; signing and SmartScreen; update strategy and
 winget. Recycle Bin and dry-run safeguards remain on.
+CI now also builds a preview Microsoft Store package (.appx); the steps to
+publish are in [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 ## Find by what's inside (branch `claude/content-search`, built on PR #17)
 

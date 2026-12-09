@@ -81,6 +81,8 @@ limits and privacy: [docs/CONTENT_SEARCH.md](docs/CONTENT_SEARCH.md).
 
 ## Building a Windows Installer (EXE)
 
+Short version, and how to get it into the Microsoft Store: [docs/PUBLISHING.md](docs/PUBLISHING.md).
+
 ### Prerequisites (Windows)
 
 - **Python 3.11+** — [python.org](https://www.python.org/downloads/)
