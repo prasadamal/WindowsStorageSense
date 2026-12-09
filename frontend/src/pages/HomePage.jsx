@@ -238,7 +238,10 @@ export default function HomePage() {
         <section className="card">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-white"><Sparkles className="h-4 w-4 text-violet-300" /> Sorted for you</h2>
-            <button type="button" className="text-xs text-brand-400 hover:underline" onClick={() => navigate('/find')}>Open Find</button>
+            <span className="flex gap-3">
+              {search_?.collections?.length > 0 && <button type="button" className="text-xs text-brand-400 hover:underline" onClick={() => navigate('/backup')}>Back them up</button>}
+              <button type="button" className="text-xs text-brand-400 hover:underline" onClick={() => navigate('/find')}>Open Find</button>
+            </span>
           </div>
           {search_?.collections?.length ? (
             <div className="flex flex-wrap gap-2">

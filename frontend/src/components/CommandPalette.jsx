@@ -23,6 +23,7 @@ const ALL_ITEMS = [
   { type: 'page', label: 'Find',              to: '/find',           keywords: 'find search inside content text meaning pdf document ocr ctrl+shift+f' },
   { type: 'page', label: 'File Explorer',     to: '/explorer',       keywords: 'browse files folders navigate' },
   { type: 'page', label: 'Organise my PC',    to: '/organise',       keywords: 'organise organize sort move drives games photos folders tidy rules' },
+  { type: 'page', label: 'Back up papers',    to: '/backup',         keywords: 'backup back up encrypt password usb important papers tax id insurance' },
   { type: 'page', label: 'Smart Optimizer',   to: '/optimizer',      keywords: 'empty similar folders c drive hog ssd hdd scatter' },
   { type: 'page', label: 'Media Organizer',   to: '/media',          keywords: 'photos videos music organize library' },
   { type: 'page', label: 'Downloads',         to: '/downloads',      keywords: 'download folder cleanup stale' },
