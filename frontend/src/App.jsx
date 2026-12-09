@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { HashRouter, Routes, Route, NavLink, Navigate, useNavigate } from 'react-router-dom';
+import { HashRouter, Routes, Route, NavLink, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, HardDrive, Files, Copy, Trash2, Gamepad2,
   Download, FolderOpen, Settings, Rocket, RefreshCw, Shield,
@@ -39,75 +39,62 @@ import ComingUpPage from './pages/ComingUpPage';
 import OrganisePage from './pages/OrganisePage';
 import BackupPage from './pages/BackupPage';
 import useComingUpNotice from './comingup/useComingUpNotice';
+import { UpdateBanner } from './settings/AppCards';
 
 // ---------------------------------------------------------------------------
-// Sidebar navigation structure — grouped sections
+// Navigation: six areas in the sidebar, each with tabs along the top.
+// Every older page keeps its address, so links and the command palette work.
 // ---------------------------------------------------------------------------
-const NAV_SECTIONS = [
-  {
-    label: 'Overview',
-    items: [
-      { to: '/home',      icon: Home,            label: 'Home' },
-      { to: '/coming-up', icon: Bell,            label: 'Coming up' },
-      { to: '/dashboard', icon: LayoutDashboard, label: 'Health' },
-      { to: '/analyzer',  icon: BarChart2,       label: 'Deep Analyzer' },
-      { to: '/system',    icon: Activity,        label: 'System Monitor' },
-    ],
-  },
-  {
-    label: 'Explore',
-    items: [
-      { to: '/find', icon: FileSearch, label: 'Find' },
-      { to: '/explorer', icon: FolderSearch, label: 'File Explorer' },
-      { to: '/view', icon: Files, label: 'Open File' },
-    ],
-  },
-  {
-    label: 'Organize',
-    items: [
-      { to: '/organise',  icon: FolderTree, label: 'Organise my PC' },
-      { to: '/backup',    icon: Archive,    label: 'Back up papers' },
-      { to: '/optimizer', icon: Sparkles,  label: 'Smart Optimizer' },
-      { to: '/media',     icon: Music,     label: 'Media Organizer' },
-      { to: '/downloads', icon: Download,  label: 'Downloads' },
-    ],
-  },
-  {
-    label: 'Clean',
-    items: [
-      { to: '/junk',       icon: Trash2,   label: 'Junk Cleaner' },
-      { to: '/duplicates', icon: Copy,     label: 'Duplicates' },
-      { to: '/files',      icon: Files,    label: 'All Files' },
-    ],
-  },
-  {
-    label: 'Transfer',
-    items: [
-      { to: '/transfer', icon: Share2, label: 'Quick Transfer' },
-    ],
-  },
-  {
-    label: 'System',
-    items: [
-      { to: '/storage',       icon: HardDrive,  label: 'Storage' },
-      { to: '/drives/optimize', icon: Shield,   label: 'Drive Advisor' },
-      { to: '/startup',       icon: Rocket,     label: 'Startup' },
-      { to: '/uninstaller',   icon: FolderOpen, label: 'Uninstaller' },
-      { to: '/games',         icon: Gamepad2,   label: 'Games' },
-    ],
-  },
-  {
-    label: '',
-    items: [
-      { to: '/settings', icon: Settings, label: 'Settings' },
-    ],
-  },
+export const AREAS = [
+  { key: 'home', label: 'Home', icon: Home, tabs: [
+    { to: '/home', label: 'Home' },
+  ], also: ['/make-room'] },
+  { key: 'files', label: 'Files', icon: FolderOpen, tabs: [
+    { to: '/explorer', label: 'Browse', icon: FolderSearch },
+    { to: '/find', label: 'Search inside files', icon: FileSearch },
+    { to: '/view', label: 'Open a file', icon: Files },
+    { to: '/transfer', label: 'Send to phone', icon: Share2 },
+  ] },
+  { key: 'tidy', label: 'Tidy up', icon: Sparkles, tabs: [
+    { to: '/organise', label: 'Organise my PC', icon: FolderTree },
+    { to: '/junk', label: 'Junk', icon: Trash2 },
+    { to: '/duplicates', label: 'Duplicates', icon: Copy },
+    { to: '/files', label: 'Big and old files', icon: Layers },
+    { to: '/downloads', label: 'Downloads', icon: Download },
+    { to: '/media', label: 'Photos and music', icon: Music },
+    { to: '/optimizer', label: 'Folder clean-up', icon: Sparkles },
+  ] },
+  { key: 'health', label: 'PC health', icon: Activity, tabs: [
+    { to: '/dashboard', label: 'Overview', icon: LayoutDashboard },
+    { to: '/storage', label: 'Storage', icon: HardDrive },
+    { to: '/analyzer', label: 'Deep look', icon: BarChart2 },
+    { to: '/system', label: 'Live monitor', icon: Activity },
+    { to: '/startup', label: 'Startup apps', icon: Rocket },
+    { to: '/uninstaller', label: 'Uninstall apps', icon: FolderOpen },
+    { to: '/drives/optimize', label: 'Drive advice', icon: Shield },
+    { to: '/games', label: 'Games', icon: Gamepad2 },
+  ] },
+  { key: 'papers', label: 'Papers', icon: Archive, tabs: [
+    { to: '/coming-up', label: 'Coming up', icon: Bell },
+    { to: '/backup', label: 'Back up papers', icon: Archive },
+  ] },
+  { key: 'settings', label: 'Settings', icon: Settings, tabs: [
+    { to: '/settings', label: 'Settings' },
+  ] },
 ];
 
+const matches = (pathname, to) => pathname === to || pathname.startsWith(to + '/');
+export function areaFor(pathname) {
+  return AREAS.find((a) => a.tabs.some((t) => matches(pathname, t.to)) || (a.also || []).some((p) => matches(pathname, p)));
+}
+
 function Sidebar({ onCommandPalette }) {
+  const { pathname } = useLocation();
+  const current = areaFor(pathname);
+  const [version, setVersion] = useState('');
+  useEffect(() => { window.electron?.getVersion?.().then(setVersion).catch(() => {}); }, []);
   return (
-    <aside className="w-56 flex-shrink-0 bg-surface-950 border-r border-slate-700/40 flex flex-col">
-      {/* App branding */}
+    <aside className="w-52 flex-shrink-0 bg-surface-950 border-r border-slate-700/40 flex flex-col">
       <div className="px-4 pt-6 pb-5 border-b border-slate-700/30">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 bg-gradient-to-br from-brand-500 to-brand-700 rounded-xl flex items-center justify-center shadow-lg shadow-brand-900/50">
@@ -115,63 +102,63 @@ function Sidebar({ onCommandPalette }) {
           </div>
           <div>
             <span className="font-bold text-sm text-white tracking-tight">Adukku</span>
-            <p className="text-xs text-slate-500 leading-none mt-0.5">v3.0</p>
+            {version && <p className="text-xs text-slate-500 leading-none mt-0.5">v{version}</p>}
           </div>
         </div>
       </div>
 
-      {/* Search / command palette trigger */}
       <div className="px-2 pt-3">
         <button
           onClick={onCommandPalette}
           className="w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800/60 border border-slate-700/50 text-slate-500 hover:text-slate-300 hover:border-slate-600/60 text-sm transition-all duration-150"
         >
           <Search className="w-3.5 h-3.5 flex-shrink-0" />
-          <span className="flex-1 text-left text-xs">Search…</span>
+          <span className="flex-1 text-left text-xs">Go to anything…</span>
           <kbd className="text-[10px] bg-slate-700 border border-slate-600 px-1.5 py-0.5 rounded font-mono">⌃K</kbd>
         </button>
       </div>
 
-      {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-4">
-        {NAV_SECTIONS.map((section, si) => (
-          <div key={si}>
-            {section.label && (
-              <p className="text-[10px] font-semibold uppercase tracking-widest text-slate-600 px-3 mb-1">
-                {section.label}
-              </p>
-            )}
-            <div className="space-y-0.5">
-              {section.items.map(({ to, icon: Icon, label }) => (
-                <NavLink
-                  key={to}
-                  to={to}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 ${
-                      isActive
-                        ? 'bg-brand-600/15 text-brand-400 border border-brand-600/20'
-                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/40'
-                    }`
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      <Icon className={`w-4 h-4 flex-shrink-0 ${isActive ? 'text-brand-400' : ''}`} />
-                      {label}
-                    </>
-                  )}
-                </NavLink>
-              ))}
-            </div>
-          </div>
-        ))}
+      <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-1" aria-label="Main">
+        {AREAS.map((area) => {
+          const Icon = area.icon;
+          const isActive = current?.key === area.key;
+          return (
+            <NavLink key={area.key} to={area.tabs[0].to} aria-current={isActive ? 'page' : undefined}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ${
+                area.key === 'settings' ? 'mt-4' : ''} ${
+                isActive ? 'bg-brand-600/15 text-brand-400 border border-brand-600/20' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/40'}`}>
+              <Icon className={`w-4 h-4 flex-shrink-0 ${isActive ? 'text-brand-400' : ''}`} />
+              {area.label}
+            </NavLink>
+          );
+        })}
       </nav>
 
-      {/* Footer */}
       <div className="p-4 border-t border-slate-700/30">
-        <p className="text-xs text-slate-600">Windows Storage Intelligence</p>
+        <p className="text-xs text-slate-600">Your PC, neatly arranged</p>
       </div>
     </aside>
+  );
+}
+
+function AreaTabs() {
+  const { pathname } = useLocation();
+  const area = areaFor(pathname);
+  if (!area || area.tabs.length < 2) return null;
+  return (
+    <div className="flex items-center gap-1 px-4 border-b border-slate-700/40 bg-surface-950 overflow-x-auto flex-shrink-0" role="tablist" aria-label={area.label}>
+      {area.tabs.map((t) => {
+        const Icon = t.icon;
+        const on = matches(pathname, t.to);
+        return (
+          <NavLink key={t.to} to={t.to} role="tab" aria-selected={on}
+            className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-xs font-medium border-b-2 -mb-px ${
+              on ? 'border-brand-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            {Icon && <Icon className="w-3.5 h-3.5" />}{t.label}
+          </NavLink>
+        );
+      })}
+    </div>
   );
 }
 
@@ -179,10 +166,14 @@ function AppShell({ children, onCommandPalette }) {
   return (
     <div className="flex h-full">
       <Sidebar onCommandPalette={onCommandPalette} />
-      <main className="flex-1 overflow-auto bg-surface-900">
-        <ErrorBoundary>
-          {children}
-        </ErrorBoundary>
+      <main className="flex-1 flex flex-col min-w-0 bg-surface-900">
+        <UpdateBanner />
+        <AreaTabs />
+        <div className="flex-1 min-h-0 overflow-auto">
+          <ErrorBoundary>
+            {children}
+          </ErrorBoundary>
+        </div>
       </main>
     </div>
   );
@@ -200,7 +191,11 @@ function AppInner() {
     const open = (path) => { if (path) navigate('/view', { state: { path } }); };
     const off = bridge.onOpenViewer(open);
     bridge.takePendingViewer?.().then(open).catch(() => {});
-    return off;
+    // A folder (or Win+E, when that setting is on) opens the Files page.
+    const openFolder = (folder) => navigate('/explorer', { state: folder ? { path: folder, newTab: true } : null });
+    const offFolder = bridge.onOpenFolder?.(openFolder);
+    bridge.takePendingFolder?.().then((f) => { if (f !== null && f !== undefined) openFolder(f); }).catch(() => {});
+    return () => { off(); offFolder?.(); };
   }, [checking, onboardingComplete, navigate]);
 
   useEffect(() => {

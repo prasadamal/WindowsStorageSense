@@ -374,12 +374,25 @@ function fromAppWindow(event) {
     && isAppUrl(event.senderFrame?.url || '');
 }
 
+// Folders (and "--files", used by the optional Win+E setting) open in the
+// Files page; files open in the viewer.
+let pendingFolder = null;
+const sendFolder = (folder) => {
+  if (viewerReady && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('folder-open', folder);
+  } else {
+    pendingFolder = folder;
+  }
+};
+
 const adjustViewerQueue = (args, cwd) => {
   const candidates = args.slice(isDev || !app.isPackaged ? 2 : 1);
+  if (candidates.includes('--files')) sendFolder('');
   for (const arg of candidates) {
     if (arg.startsWith('-')) continue;
     const filename = path.resolve(cwd, arg);
     try {
+      if (fs.statSync(filename).isDirectory()) { sendFolder(filename); break; }
       if (!fs.statSync(filename).isFile()) continue;
     } catch { continue; }
     pendingViewer = filename;
@@ -390,6 +403,69 @@ const adjustViewerQueue = (args, cwd) => {
     break;
   }
 };
+ipcMain.handle('folder-pending', (event) => {
+  if (!fromAppWindow(event)) return null;
+  viewerReady = true;
+  const folder = pendingFolder;
+  pendingFolder = null;
+  return folder;
+});
+
+// Real Windows file drag (into File Explorer, mail, chat apps, or back into Adukku).
+const DRAG_FALLBACK_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVQ4T2NkYGD4z0AEYBzVMKoBQ0MDAwMDAwAAiAABNGs6zQAAAABJRU5ErkJggg==';
+let dragIcon = null;
+ipcMain.on('start-drag', (event, files) => {
+  if (!fromAppWindow(event) || !Array.isArray(files)) return;
+  const list = files.filter((f) => typeof f === 'string' && path.isAbsolute(f) && fs.existsSync(f)).slice(0, 1000);
+  if (!list.length) return;
+  if (!dragIcon) {
+    const png = [path.join(__dirname, '..', 'public', 'tray-icon.png'), path.join(process.resourcesPath || '', 'tray-icon.png')]
+      .find((p) => fs.existsSync(p));
+    dragIcon = png ? nativeImage.createFromPath(png).resize({ width: 32, height: 32 }) : nativeImage.createEmpty();
+    if (dragIcon.isEmpty()) dragIcon = nativeImage.createFromDataURL(DRAG_FALLBACK_ICON);
+  }
+  event.sender.startDrag({ file: list[0], files: list, icon: dragIcon });
+});
+
+// Optional: open Adukku's Files page when Win+E is pressed. This is the
+// per-user override File Explorer itself reads; turning it off removes it.
+const WIN_E_CLSID = 'HKCU\\Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}';
+const WIN_E_KEY = WIN_E_CLSID + '\\shell\\opennewwindow\\command';
+const reg = (args) => new Promise((resolve) => {
+  const child = spawn('reg.exe', args, { windowsHide: true });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.on('close', (code) => resolve({ code, out }));
+  child.on('error', () => resolve({ code: -1, out: '' }));
+});
+const winEUnavailable = () => {
+  if (process.platform !== 'win32') return 'Only on Windows';
+  if (!app.isPackaged) return 'Only in the installed app';
+  if (process.windowsStore) return 'Not available in the Microsoft Store version';
+  return null;
+};
+ipcMain.handle('win-e-get', async (event) => {
+  if (!fromAppWindow(event)) return null;
+  const unavailable = winEUnavailable();
+  if (unavailable) return { enabled: false, available: false, reason: unavailable };
+  const { code, out } = await reg(['query', WIN_E_KEY, '/ve']);
+  return { enabled: code === 0 && out.toLowerCase().includes(process.execPath.toLowerCase()), available: true };
+});
+ipcMain.handle('win-e-set', async (event, enabled) => {
+  if (!fromAppWindow(event) || winEUnavailable()) return false;
+  if (enabled) {
+    const a = await reg(['add', WIN_E_KEY, '/ve', '/d', `"${process.execPath}" --files`, '/f']);
+    const b = await reg(['add', WIN_E_KEY, '/v', 'DelegateExecute', '/d', '', '/f']);
+    return a.code === 0 && b.code === 0;
+  }
+  const { out } = await reg(['query', WIN_E_CLSID, '/s']);
+  const keys = out.split(/\r?\n/).filter((l) => l.startsWith('HKEY_')).map((l) => l.trim().toLowerCase());
+  const ours = keys.every((k) => /\{52205fd8-5dfb-447d-801a-d0b52f2e83e1\}(\\shell(\\opennewwindow(\\command)?)?)?$/.test(k));
+  const target = ours ? WIN_E_CLSID : WIN_E_CLSID + '\\shell\\opennewwindow';
+  const { code } = await reg(['delete', target, '/f']);
+  return code === 0;
+});
+
 ipcMain.handle('viewer-pending', (event) => {
   if (!fromAppWindow(event)) return null;
   viewerReady = true;
@@ -454,6 +530,7 @@ ipcMain.handle('open-report', async () => {
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
+  require('./updater').setup({ getWindow: () => mainWindow, trusted: fromAppWindow });
   protocol.handle('app', (request) => {
     try {
       const url = new URL(request.url);

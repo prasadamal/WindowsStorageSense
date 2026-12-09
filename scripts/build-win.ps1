@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     End-to-end Windows build script for WindowsStorageSense.
-    Produces a single NSIS installer: frontend/dist-electron/Adukku Setup <version>.exe
+    Produces a single NSIS installer: frontend/dist-electron/Adukku-Setup-<version>.exe
 
 .DESCRIPTION
     Steps performed:

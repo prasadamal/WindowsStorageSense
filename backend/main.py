@@ -48,6 +48,8 @@ from scheduler import start_scheduler, stop_scheduler, register_windows_task
 from safety import LIBRARY_FOLDERS, user_home
 from trash import trash_paths
 import file_explorer as fe
+import explorer_ops
+from explorer_api import router as explorer_router
 import media_organizer as mo
 import quick_transfer as qt
 import smart_optimizer as so
@@ -158,6 +160,7 @@ app.include_router(content_search.router)
 app.include_router(home_router)
 app.include_router(organiser_router)
 app.include_router(backup_router)
+app.include_router(explorer_router)
 
 
 # ---------------------------------------------------------------------------
@@ -673,7 +676,9 @@ def api_quick_access():
 @app.post("/explorer/folder")
 def api_create_folder(req: CreateFolderRequest):
     try:
-        return fe.create_folder(req.parent_path, req.name)
+        made = fe.create_folder(req.parent_path, req.name)
+        explorer_ops.record_undo("new_folder", f"New folder {req.name}", path=made["path"])
+        return made
     except (PermissionError, FileExistsError) as e:
         raise HTTPException(403, str(e))
     except FileNotFoundError as e:
@@ -683,7 +688,7 @@ def api_create_folder(req: CreateFolderRequest):
 @app.post("/explorer/rename")
 def api_rename(req: RenameRequest):
     try:
-        return fe.rename_item(req.path, req.new_name)
+        return fe._format_entry(Path(explorer_ops.rename_with_undo(req.path, req.new_name)))
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except FileNotFoundError as e:
@@ -702,7 +707,12 @@ def api_copy(req: CopyRequest):
 
 @app.post("/explorer/delete")
 def api_explorer_delete(req: DeleteItemsRequest):
-    return fe.delete_items(req.paths, dry_run=req.dry_run)
+    result = fe.delete_items(req.paths, dry_run=req.dry_run)
+    if not req.dry_run and result["deleted"]:
+        n = len(result["deleted"])
+        explorer_ops.record_undo("delete", f"Delete of {n} item{'s' if n != 1 else ''}",
+                                 paths=list(result["deleted"]))
+    return result
 
 
 @app.post("/explorer/open")

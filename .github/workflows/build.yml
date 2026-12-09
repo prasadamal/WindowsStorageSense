@@ -101,7 +101,7 @@ jobs:
 
       - name: Run frontend unit tests
         working-directory: frontend
-        run: node --test src/viewers/csv.test.mjs src/find/findUtils.test.mjs src/home/homeUtils.test.mjs src/comingup/comingUpUtils.test.mjs src/organise/organiseUtils.test.mjs
+        run: node --test src/viewers/csv.test.mjs src/find/findUtils.test.mjs src/home/homeUtils.test.mjs src/comingup/comingUpUtils.test.mjs src/organise/organiseUtils.test.mjs src/files/explorerUtils.test.mjs
 
       - name: Build React frontend
         working-directory: frontend
@@ -113,6 +113,11 @@ jobs:
         run: npx electron-builder build --win --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Code signing switches itself on when these repository secrets exist
+          # (a .pfx certificate as base64 and its password). Without them the
+          # installer is built unsigned. See docs/PUBLISHING.md.
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
 
       # Microsoft Store package (MSIX/AppX). The Store signs it on upload, so no
       # certificate is needed. Until the Store identity is set as repository
@@ -144,6 +149,7 @@ jobs:
           if-no-files-found: error
           path: |
             frontend/dist-electron/*.exe
+            frontend/dist-electron/*.exe.blockmap
             frontend/dist-electron/*.yml
           retention-days: 14
 
@@ -160,9 +166,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          # latest.yml + installer + blockmap are what automatic updates read.
           files: |
             frontend/dist-electron/*.exe
-            frontend/dist-electron/*.yml
+            frontend/dist-electron/*.exe.blockmap
+            frontend/dist-electron/latest.yml
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref, '-beta') || contains(github.ref, '-rc') }}

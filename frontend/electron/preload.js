@@ -18,6 +18,29 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.on('viewer-open', listener);
     return () => ipcRenderer.removeListener('viewer-open', listener);
   },
+  takePendingFolder: () => ipcRenderer.invoke('folder-pending'),
+  onOpenFolder: (callback) => {
+    const listener = (_, folder) => callback(folder);
+    ipcRenderer.on('folder-open', listener);
+    return () => ipcRenderer.removeListener('folder-open', listener);
+  },
+  /** Start a real Windows file drag for these paths */
+  startDrag: (paths) => ipcRenderer.send('start-drag', paths),
+  /** Win+E opens Adukku (optional) */
+  getWinE: () => ipcRenderer.invoke('win-e-get'),
+  setWinE: (enabled) => ipcRenderer.invoke('win-e-set', Boolean(enabled)),
+  /** Automatic updates */
+  updates: {
+    get: () => ipcRenderer.invoke('update-get'),
+    check: () => ipcRenderer.invoke('update-check'),
+    install: () => ipcRenderer.invoke('update-install'),
+    setAuto: (auto) => ipcRenderer.invoke('update-set-auto', Boolean(auto)),
+    onState: (callback) => {
+      const listener = (_, st) => callback(st);
+      ipcRenderer.on('update-state', listener);
+      return () => ipcRenderer.removeListener('update-state', listener);
+    },
+  },
   /** Base URL of the local FastAPI backend */
   getApiUrl: ()           => ipcRenderer.invoke('api-url'),
 

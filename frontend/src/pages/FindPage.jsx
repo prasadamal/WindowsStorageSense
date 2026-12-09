@@ -77,7 +77,7 @@ function ResultRow({ r, active, onOpen, onReveal, onCopy, onHover }) {
           <button type="button" className="btn-ghost p-1.5" title={opensInViewer(r.ext) ? 'Open in viewer (Enter)' : 'Open (Enter)'} onClick={onOpen}>
             <ExternalLink className="w-4 h-4" />
           </button>
-          <button type="button" className="btn-ghost p-1.5" title="Show in File Explorer" onClick={onReveal}>
+          <button type="button" className="btn-ghost p-1.5" title="Show in its folder" onClick={onReveal}>
             <FolderOpen className="w-4 h-4" />
           </button>
           <button type="button" className="btn-ghost p-1.5" title="Copy path" onClick={onCopy}>
@@ -277,7 +277,8 @@ export default function FindPage() {
     if (opensInViewer(r.ext)) navigate('/view', { state: { path: r.path, page: r.page || undefined } });
     else window.electron?.openFile?.(r.path).then((msg) => { if (msg) toast.error(msg); });
   };
-  const reveal = (r) => window.electron?.showInFolder?.(r.path);
+  // Opens the folder in Adukku's own file browser with the file selected.
+  const reveal = (r) => navigate('/explorer', { state: { path: r.folder, select: r.path, newTab: true } });
   const copy = async (r) => {
     try { await navigator.clipboard.writeText(r.path); toast.success('Path copied'); }
     catch { toast.error('Could not copy the path'); }

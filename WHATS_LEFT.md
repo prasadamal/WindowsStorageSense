@@ -14,6 +14,12 @@ final name and app license; signing and SmartScreen; update strategy and
 winget. Recycle Bin and dry-run safeguards remain on.
 CI now also builds a preview Microsoft Store package (.appx); the steps to
 publish are in [docs/PUBLISHING.md](docs/PUBLISHING.md).
+Files is now a full file browser (tabs, copy queue, Undo, Recycle Bin, Windows
+clipboard, More Windows options, optional Win+E), the sidebar has six areas,
+and the app updates itself from GitHub Releases. Not yet tried by a person on
+a real PC: Windows clipboard sharing, More Windows options, Windows
+Properties, Win+E, real drag into other apps, and a real update from one
+release to the next (needs two tagged releases).
 
 ## Find by what's inside (branch `claude/content-search`, built on PR #17)
 

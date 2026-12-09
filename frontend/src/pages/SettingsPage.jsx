@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Settings, Save } from 'lucide-react';
 import useStore from '../store';
 import api from '../api';
+import { UpdatesCard, WinECard } from '../settings/AppCards';
 
 const SETTING_DEFS = [
   {
@@ -128,6 +129,9 @@ export default function SettingsPage() {
         </div>
       </div>
 
+      <UpdatesCard />
+      <WinECard />
+
       {/* Scheduler */}
       <div className="card">
         <h2 className="font-semibold text-white mb-2">Background Scheduler</h2>
@@ -147,6 +151,7 @@ export default function SettingsPage() {
           <p>Electron + React frontend · Python FastAPI backend · SQLite database</p>
           <p className="text-xs mt-2 text-slate-500">
             All data is processed locally. No file names, paths, or metadata are transmitted externally.
+            The only connection Adukku makes by itself is the update check (you can turn it off above).
           </p>
         </div>
       </div>

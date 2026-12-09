@@ -9,7 +9,7 @@ Every push to `claude/content-search` (and to `main`) builds the app on a Window
 
 1. Open the repository on GitHub → **Actions** → the latest green **Build** run.
 2. Scroll to **Artifacts** and download **Adukku-installer**.
-3. Unzip it. Double-click the `Setup` `.exe` inside (named like `Adukku Setup 3.1.0.exe`).
+3. Unzip it. Double-click the `Setup` `.exe` inside (named like `Adukku-Setup-3.1.0.exe`).
 
 **B. Build it on your own Windows PC.**
 Install Python 3.11, Node 20 and Git. Then in PowerShell, inside the project folder:
@@ -59,7 +59,7 @@ The installer is not signed yet. Windows SmartScreen shows a blue warning for un
 **Fill in the listing**
 
 8. Upload the `.appx`. Add description, at least one screenshot, category (Utilities & tools), age rating questionnaire, privacy policy URL.
-9. The app needs **"runFullTrust"** (a normal desktop app). Partner Center asks why; answer: *"Desktop app that scans and organises the user's own files and runs a local helper process. No network access."*
+9. The app needs **"runFullTrust"** (a normal desktop app). Partner Center asks why; answer: *"Desktop app that scans and organises the user's own files and runs a local helper process. It only connects to the internet when the user shares a file."* (The Store version doesn't check for updates itself, because the Store updates it.)
 10. Submit. Certification usually takes up to about 3 business days. If it fails, the report says why; fix and resubmit.
 
 **Test the Store version before submitting.** Store packages run slightly differently: some writes to the registry and to AppData are redirected into a private copy. Features to check by hand: Startup Manager (startup entries), settings saving, the search index, Organise my PC undo, and the encrypted papers backup (7-Zip). If one misbehaves only in the Store version, tell me and I'll adapt it.
@@ -72,7 +72,29 @@ To remove the SmartScreen warning for the downloadable `.exe`:
 - **A standard (OV) code-signing certificate** from a certificate company — yearly fee, usually on a hardware key or cloud signing service.
 - **Free option for open-source projects** — some providers (e.g. SignPath Foundation) sign open-source apps free, if the project qualifies.
 
-Once you have one, tell me and I'll wire it into the build so every installer is signed automatically. Never paste certificate passwords into chat — they go into GitHub secrets.
+**The build is already wired for a certificate file (.pfx).** When you have one:
+
+1. On your PC, turn the .pfx into text: in PowerShell, `[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\cert.pfx")) | Set-Clipboard`
+2. On GitHub: **Settings → Secrets and variables → Actions → New repository secret**:
+   - `WIN_CSC_LINK`: paste the text from step 1.
+   - `WIN_CSC_KEY_PASSWORD`: the certificate's password.
+3. Run the build again. Every installer is now signed. Never paste certificates or passwords into chat.
+
+If the certificate only works through a cloud signing service or a USB key (most new certificates), or you choose Microsoft Artifact Signing, tell me which one. Each needs a slightly different build step.
+
+## 4b. Automatic updates: how to release a new version
+
+The app checks this repository's **GitHub Releases** once a day and updates itself. To publish an update:
+
+1. Change `"version"` in `frontend/package.json` (for example 3.1.0 → 3.2.0) and merge to `main`.
+2. Create a tag with the same number, starting with `v` (for example `v3.2.0`). GitHub builds the installer and creates the Release with three files: the installer, its `.blockmap`, and `latest.yml`.
+3. Within a day, every installed copy downloads it in the background and shows **"Adukku 3.2.0 is ready · Restart now"**.
+
+Notes:
+- The repository must stay **public**, or installed copies cannot see the Releases.
+- Don't delete `latest.yml` from a Release; it's what the app reads.
+- A release marked "pre-release" (tags with `-beta` or `-rc`) is not offered to users.
+- Once signing is on, keep using the same certificate (or the same publisher name). Updates check that the new installer comes from the same publisher.
 
 ## 5. winget (Windows' command-line installer)
 
@@ -85,6 +107,7 @@ After a public GitHub Release exists, the app can be added to winget so people c
 3. Reserve the name, put the three identity values into GitHub variables, rebuild, test the `.appx` on a real PC.
 4. Submit to the Store.
 5. Later: code signing for the website `.exe`, then winget.
+6. Every new version: bump the version, tag it (section 4b).
 
 ## Sources
 
@@ -95,3 +118,4 @@ After a public GitHub Release exists, the app can be added to winget so people c
 - Code-signing options: https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options
 - Artifact Signing pricing: https://azure.microsoft.com/pricing/details/artifact-signing/
 - electron-builder AppX: https://www.electron.build/appx
+- Auto update: https://www.electron.build/auto-update
