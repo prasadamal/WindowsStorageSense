@@ -8,8 +8,6 @@ All moves require user confirmation — nothing is automatic.
 
 import os
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Optional
 
 from database import get_connection
 from scanner import list_drives

@@ -13,7 +13,8 @@
     "build:react": "vite build",
     "build:electron": "electron-builder build --win",
     "build": "npm run build:react && npm run build:electron",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint": "eslint src electron"
   },
   "dependencies": {
     "axios": "^1.6.8",
@@ -27,6 +28,7 @@
     "zustand": "^4.5.2"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@tailwindcss/typography": "^0.5.13",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
@@ -36,6 +38,10 @@
     "cross-env": "^7.0.3",
     "electron": "45.6.1",
     "electron-builder": "26.18.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^17.15.1",
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.3",
     "vite": "^5.2.11",
@@ -44,7 +50,7 @@
   "build": {
     "appId": "com.windowsstoragesense.app",
     "productName": "Adukku",
-    "copyright": "Copyright © 2025-2026 Ariyoo",
+    "copyright": "Copyright \u00a9 2025-2026 Ariyoo",
     "directories": {
       "output": "dist-electron",
       "buildResources": "public"

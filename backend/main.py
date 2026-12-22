@@ -11,6 +11,7 @@ import argparse
 import logging
 import os
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -91,9 +92,14 @@ def _token_ok(request: Request) -> bool:
 # ---------------------------------------------------------------------------
 
 class _Cache:
-    """Lightweight TTL cache for expensive read-only endpoints."""
+    """Lightweight TTL cache for expensive read-only endpoints.
+
+    ``generation`` goes up on every invalidation, so a background refresh that
+    started before a clean-up can tell that its result is already out of date."""
+
     def __init__(self):
         self._store: dict[str, tuple[float, object]] = {}
+        self.generation = 0
 
     def get(self, key: str, ttl: float) -> Optional[Any]:
         entry = self._store.get(key)
@@ -101,13 +107,23 @@ class _Cache:
             return entry[1]
         return None
 
-    def set(self, key: str, value: Any) -> None:
+    def peek(self, key: str) -> Optional[tuple[float, Any]]:
+        """(age in seconds, value) whatever the age, or None."""
+        entry = self._store.get(key)
+        return (time.monotonic() - entry[0], entry[1]) if entry else None
+
+    def set(self, key: str, value: Any, generation: Optional[int] = None) -> bool:
+        if generation is not None and generation != self.generation:
+            return False
         self._store[key] = (time.monotonic(), value)
+        return True
 
     def invalidate(self, key: str) -> None:
+        self.generation += 1
         self._store.pop(key, None)
 
     def invalidate_all(self) -> None:
+        self.generation += 1
         self._store.clear()
 
 
@@ -352,13 +368,51 @@ def _session_or_latest(session_id: Optional[int]) -> Optional[int]:
 # Dashboard / Overview
 # ---------------------------------------------------------------------------
 
+DASHBOARD_TTL = 30          # seconds before the dashboard is refreshed
+_dashboard_refreshing = threading.Lock()
+
+
+def _refresh_dashboard_in_background() -> None:
+    """Rebuild the dashboard on a background thread, one refresh at a time."""
+    if not _dashboard_refreshing.acquire(blocking=False):
+        return                  # a refresh is already running
+
+    def run():
+        try:
+            gen = _cache.generation
+            result = _build_dashboard()
+            if result.get("has_data"):
+                _cache.set("dashboard", result, generation=gen)
+        except Exception:
+            logger.exception("dashboard refresh failed")
+        finally:
+            _dashboard_refreshing.release()
+
+    threading.Thread(target=run, name="dashboard-refresh", daemon=True).start()
+
+
 @app.get("/dashboard")
 def api_dashboard():
-    """Aggregated dashboard data loaded from cached SQLite results."""
-    cached = _cache.get("dashboard", ttl=30)
-    if cached is not None:
-        return cached
+    """Aggregated dashboard data loaded from cached SQLite results.
 
+    Stale-while-revalidate: once the cached copy is older than DASHBOARD_TTL it
+    is still returned at once, and a fresh one is built in the background
+    (scan_junk walks the junk folders, which can take seconds). Only the first
+    load, or the first after a clean-up invalidated the cache, waits."""
+    entry = _cache.peek("dashboard")
+    if entry is not None:
+        age, value = entry
+        if age >= DASHBOARD_TTL:
+            _refresh_dashboard_in_background()
+        return value
+    gen = _cache.generation
+    result = _build_dashboard()
+    if result.get("has_data"):          # "no scan yet" is checked again every time
+        _cache.set("dashboard", result, generation=gen)
+    return result
+
+
+def _build_dashboard() -> dict:
     sid = get_latest_session_id()
     if sid is None:
         return {"has_data": False}
@@ -404,7 +458,6 @@ def api_dashboard():
         "quick_wins": quick_wins,
         "system": sm.get_full_snapshot(),
     }
-    _cache.set("dashboard", result)
     return result
 
 
@@ -544,8 +597,28 @@ def api_list_apps():
 
 @app.post("/apps/uninstall")
 def api_uninstall(req: UninstallRequest):
+    """Starts the app's own uninstaller in the background; follow it with
+    GET /apps/uninstall/{job_id}."""
     from uninstaller import uninstall_app
     return uninstall_app(req.app_name)
+
+
+@app.get("/apps/uninstall/{job_id}")
+def api_uninstall_status(job_id: str):
+    from uninstaller import uninstall_status
+    status = uninstall_status(job_id)
+    if status is None:
+        raise HTTPException(404, "Unknown uninstall job")
+    return status
+
+
+@app.post("/apps/uninstall/{job_id}/cancel")
+def api_uninstall_cancel(job_id: str):
+    from uninstaller import cancel_uninstall
+    status = cancel_uninstall(job_id)
+    if status is None:
+        raise HTTPException(404, "Unknown uninstall job")
+    return status
 
 
 @app.get("/apps/leftovers")

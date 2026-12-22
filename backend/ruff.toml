@@ -1,0 +1,12 @@
+# Lint settings for the backend. Run from backend/:  ruff check .
+# Starts with the checks that catch real bugs (syntax errors, undefined names,
+# unused imports and variables); widen "select" once the code is clean for more.
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = ["E9", "F"]
+
+[lint.per-file-ignores]
+# Tests import modules for their fixtures and keep results for readability.
+"tests/*" = ["F401", "F811", "F841"]

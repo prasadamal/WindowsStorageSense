@@ -11,6 +11,7 @@ export default function UninstallerPage() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all'); // all | 30 | 60 | 90
   const [uninstalling, setUninstalling] = useState(null);
+  const [uninstallJob, setUninstallJob] = useState(null);
   const [leftovers, setLeftovers] = useState(null);
   const [selected, setSelected] = useState(new Set());
 
@@ -45,18 +46,45 @@ export default function UninstallerPage() {
     setSelected(new Set((res.data.leftover_files || []).map((f) => f.path)));
   };
 
+  // The app's own uninstaller runs in the background; this follows it until it ends.
+  const waitForUninstall = async (jobId) => {
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const res = await api.get(`/apps/uninstall/${jobId}`);
+      if (res.data.status !== 'running') return res.data;
+    }
+  };
+
   const handleUninstall = async (app) => {
     if (!window.confirm(`Uninstall "${app.name}"?\n\nThe app's own uninstaller will open.`)) return;
     setUninstalling(app.name);
     try {
       const res = await api.post('/apps/uninstall', { app_name: app.name });
-      if (res.data.error) toast.error(res.data.error);
+      if (res.data.error) {
+        toast.error(res.data.error);
+      } else {
+        setUninstallJob(res.data.job_id);
+        const done = await waitForUninstall(res.data.job_id);
+        if (done.status === 'timed_out') toast.error('The uninstaller took too long and was stopped');
+        else if (done.status === 'failed' && done.error) toast.error(done.error);
+      }
       await loadLeftovers(app.name, app.install_location, app.publisher);
     } catch (err) {
       toast.error(err.message);
     }
+    setUninstallJob(null);
     setUninstalling(null);
     loadApps();
+  };
+
+  const handleStopUninstall = async () => {
+    if (!uninstallJob) return;
+    if (!window.confirm("Close this app's uninstaller?\n\nIf it is part way through, the app may be left half removed.")) return;
+    try {
+      await api.post(`/apps/uninstall/${uninstallJob}/cancel`);
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
   const toggleLeftover = (path) => {
@@ -206,6 +234,14 @@ export default function UninstallerPage() {
                     : <Trash2 className="w-3 h-3" />}
                   Uninstall
                 </button>
+                {uninstalling === app.name && uninstallJob && (
+                  <button
+                    onClick={handleStopUninstall}
+                    className="btn-secondary text-xs px-3 py-1.5 flex-shrink-0"
+                  >
+                    Stop
+                  </button>
+                )}
               </div>
             ))}
           </div>

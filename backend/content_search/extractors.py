@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import email
 import email.policy
-import html
 import os
 import re
 import threading
@@ -27,7 +26,7 @@ from html.parser import HTMLParser
 from typing import Callable, Optional
 from xml.etree import ElementTree as ET
 
-from file_kinds import IMAGE_EXTS, TEXT_EXTS
+from file_kinds import TEXT_EXTS
 
 MAX_TEXT_CHARS = 2_000_000          # per file, after extraction
 MAX_XML_BYTES = 64 * 1024 * 1024    # per member inside an Office zip

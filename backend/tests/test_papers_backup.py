@@ -23,7 +23,7 @@ def test_password_rules():
 def test_archive_name_and_args():
     from datetime import datetime
     assert pb.archive_name(datetime(2026, 12, 9)) == "Important papers 2026-12-09.7z"
-    args = pb.build_args("list.txt", "out.7z", "pw")
+    args = pb.build_args("list.txt", "out.7z")
     assert "-mhe=on" in args and "-t7z" in args and "-spf2" in args and "-i@list.txt" in args
     assert args[-2:] == ["--", "out.7z"]          # nothing after "--" can be taken as a switch
 
