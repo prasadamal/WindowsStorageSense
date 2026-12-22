@@ -40,11 +40,30 @@ class ArchiveError(RuntimeError):
         self.needs_password = needs_password
 
 
-def _base_args(password: Optional[str]) -> list[str]:
+def _base_args(password: Optional[str], creating: bool = False) -> list[str]:
+    """Common switches. The password itself is never put on the command line,
+    where any program on the PC could read it from the process list: it is
+    written to 7-Zip's standard input instead (see _password_input).
+
+    When reading, 7-Zip asks for a password only if the archive needs one, so
+    no switch is passed (a bare -p would mean "empty password"). When creating,
+    a bare -p makes 7-Zip ask for it."""
     args = ["-sccUTF-8", "-bb0"]
-    if password:
-        args.append(f"-p{password}")
+    if password and creating:
+        args.append("-p")
     return args
+
+
+def _password_input(password: Optional[str]) -> Optional[bytes]:
+    """The bytes to write to 7-Zip's standard input for *password*, or None.
+
+    -sccUTF-8 makes 7-Zip read the console as UTF-8. Only "\n" ends the line
+    (a "\r" would become part of the password), so this is written as bytes."""
+    if not password:
+        return None
+    if "\n" in password or "\r" in password:
+        raise ArchiveError("A password cannot contain a line break")
+    return (password + "\n").encode("utf-8")
 
 
 def _friendly_error(stderr: str, stdout: str = "") -> ArchiveError:
@@ -65,10 +84,16 @@ def _friendly_error(stderr: str, stdout: str = "") -> ArchiveError:
     return ArchiveError(lines[-1] if lines else "7-Zip could not process this archive")
 
 
-def _run_7z(args: list[str], timeout: float = 300) -> subprocess.CompletedProcess:
-    return subprocess.run([require_tool("7z"), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout,
-                          stdin=subprocess.DEVNULL, creationflags=no_window_flags())
+def _run_7z(args: list[str], timeout: float = 300,
+            password: Optional[str] = None) -> subprocess.CompletedProcess:
+    data = _password_input(password)
+    # Bytes, not text mode: text mode on Windows would turn "\n" into "\r\n".
+    kw = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
+    r = subprocess.run([require_tool("7z"), *args], capture_output=True, timeout=timeout,
+                       creationflags=no_window_flags(), **kw)
+    return subprocess.CompletedProcess(r.args, r.returncode,
+                                       r.stdout.decode("utf-8", "replace"),
+                                       r.stderr.decode("utf-8", "replace"))
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +126,7 @@ def _int(v) -> Optional[int]:
 
 
 def list_archive(path: str, password: Optional[str] = None) -> dict:
-    r = _run_7z(["l", "-slt", *_base_args(password), "--", path], timeout=120)
+    r = _run_7z(["l", "-slt", *_base_args(password), "--", path], timeout=120, password=password)
     if r.returncode not in (0, 1):
         raise _friendly_error(r.stderr, r.stdout)
     head, sep, body = r.stdout.partition("\n----------\n")
@@ -160,7 +185,8 @@ def list_archive(path: str, password: Optional[str] = None) -> dict:
 # ---------------------------------------------------------------------------
 
 class Job:
-    def __init__(self, kind: str, args: list[str], cwd: Optional[str] = None, result: Optional[dict] = None):
+    def __init__(self, kind: str, args: list[str], cwd: Optional[str] = None, result: Optional[dict] = None,
+                 password: Optional[str] = None):
         self.id = uuid.uuid4().hex[:12]
         self.kind = kind
         self.status = "running"
@@ -171,10 +197,19 @@ class Job:
         self.started = time.time()
         self.finished: Optional[float] = None
         self._cancel = False
+        data = _password_input(password)
         self._proc = subprocess.Popen(
             [require_tool("7z"), *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL, creationflags=no_window_flags(),
+            stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+            creationflags=no_window_flags(),
         )
+        if data is not None:
+            # A password is a few bytes, far below a pipe's buffer: this never blocks.
+            try:
+                self._proc.stdin.write(data)
+                self._proc.stdin.close()
+            except OSError:      # 7-Zip already stopped; _pump reports why
+                pass
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self) -> None:
@@ -277,11 +312,12 @@ def extract(path: str, dest: str, items: Optional[list[str]] = None, password: O
     if items:
         args.append("-spd")  # item names are literal, not wildcards
     args += ["--", path, *(items or [])]
-    return _register(Job("extract", args, result={"dest": dest}))
+    return _register(Job("extract", args, result={"dest": dest}, password=password))
 
 
 def test_archive(path: str, password: Optional[str] = None) -> Job:
-    return _register(Job("test", ["t", *_base_args(password), "-bsp1", "-bso1", "-bse2", "--", path]))
+    return _register(Job("test", ["t", *_base_args(password), "-bsp1", "-bso1", "-bse2", "--", path],
+                         password=password))
 
 
 def create(paths: list[str], archive_path: str, fmt: str = "zip", level: int = 5,
@@ -290,6 +326,10 @@ def create(paths: list[str], archive_path: str, fmt: str = "zip", level: int = 5
         raise ArchiveError("Unsupported archive format")
     if not paths:
         raise ArchiveError("Nothing selected")
+    if password and fmt == "zip" and not password.isascii():
+        # 7-Zip refuses these for ZIP ("invalid argument"); say why instead.
+        raise ArchiveError("ZIP passwords can only use English letters, numbers and symbols. "
+                           "Choose the 7z format to use other characters.")
     parents = {normalize(os.path.dirname(os.path.abspath(p))) for p in paths}
     if len(parents) != 1:
         raise ArchiveError("Select items from one folder")
@@ -302,7 +342,7 @@ def create(paths: list[str], archive_path: str, fmt: str = "zip", level: int = 5
     target = unique_path(archive_path)
     cwd = os.path.dirname(os.path.abspath(paths[0]))
     level = max(0, min(int(level), 9))
-    args = ["a", f"-t{CREATE_FORMATS[fmt]}", *_base_args(password), "-bsp1", "-bso1", "-bse2"]
+    args = ["a", f"-t{CREATE_FORMATS[fmt]}", *_base_args(password, creating=True), "-bsp1", "-bso1", "-bse2"]
     if fmt != "tar":
         args.append(f"-mx={level}")
     if password and fmt == "zip":
@@ -312,7 +352,7 @@ def create(paths: list[str], archive_path: str, fmt: str = "zip", level: int = 5
     if IS_WINDOWS:
         args.append("-ssw")  # include files other programs have open
     args += ["--", target, *[os.path.basename(os.path.abspath(p)) for p in paths]]
-    return _register(Job("create", args, cwd=cwd, result={"archive": target}))
+    return _register(Job("create", args, cwd=cwd, result={"archive": target}, password=password))
 
 
 def unique_path(path: str) -> str:
@@ -346,7 +386,7 @@ def extract_for_preview(path: str, item: str, password: Optional[str] = None) ->
     args = ["e", *_base_args(password), "-y", "-spd", f"-o{folder}"]
     if IS_WINDOWS:
         args.append("-snz")
-    r = _run_7z([*args, "--", path, item], timeout=600)
+    r = _run_7z([*args, "--", path, item], timeout=600, password=password)
     if r.returncode not in (0, 1) or not target.exists():
         raise _friendly_error(r.stderr, r.stdout)
     return str(target)

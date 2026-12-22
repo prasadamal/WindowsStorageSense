@@ -4,9 +4,7 @@ Real-time system monitor — CPU, RAM, disk I/O, network I/O, top processes.
 All data is sampled live using psutil; no data leaves the machine.
 """
 
-import os
 import time
-from pathlib import Path
 from typing import Optional
 
 import psutil

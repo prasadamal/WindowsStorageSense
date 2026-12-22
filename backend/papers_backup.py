@@ -83,9 +83,11 @@ def _last() -> dict:
         return {}
 
 
-def build_args(list_file: str, target: str, password: str) -> list[str]:
-    # -i@list: the file list must be a switch, because nothing after "--" is read as a switch or @list
-    args = ["a", "-t7z", f"-p{password}", "-mhe=on", "-mx=5", "-spf2", "-scsUTF-8", "-i@" + list_file,
+def build_args(list_file: str, target: str) -> list[str]:
+    # -i@list: the file list must be a switch, because nothing after "--" is read as a switch or @list.
+    # A bare -p makes 7-Zip read the password from standard input (written by
+    # archive_engine.Job), so it never shows in the process list.
+    args = ["a", "-t7z", "-p", "-sccUTF-8", "-mhe=on", "-mx=5", "-spf2", "-scsUTF-8", "-i@" + list_file,
             "-bsp1", "-bso1", "-bse2"]
     if ae.IS_WINDOWS:
         args.append("-ssw")   # include files that are open in other programs
@@ -135,8 +137,9 @@ def start(req: BackupRequest):
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("\n".join(f["path"] for f in files))
     try:
-        job = ae._register(ae.Job("create", build_args(list_file, target, req.password),
-                                  result={"archive": target, "files_planned": len(files), "bytes": total}))
+        job = ae._register(ae.Job("create", build_args(list_file, target),
+                                  result={"archive": target, "files_planned": len(files), "bytes": total},
+                                  password=req.password))
     except Exception as exc:
         os.remove(list_file)
         raise HTTPException(503, str(exc))

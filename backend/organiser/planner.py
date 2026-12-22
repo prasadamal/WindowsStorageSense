@@ -126,7 +126,7 @@ def build_plan(items: Iterable[dict], drives: list[dict], settings: dict, home: 
     sep = "\\" if "\\" in home or re.match(r"^[A-Za-z]:", home) else os.sep
     join = ntpath.join if sep == "\\" else os.path.join
     libraries = libraries or {name: join(home, name) for name in ("Documents", "Pictures", "Videos", "Music")}
-    system = next((d for d in drives if d.get("role") == "system"), None) or drive_for(home, drives)
+    system = next((d for d in drives if d.get("role") == "system"), None) or drive_for(home, drives)  # noqa: F841
     files_drive = _target_drive(drives, "files")
     move_drives = bool(sw.get("move_off_system", True)) and files_drive is not None
 

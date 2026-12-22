@@ -9,7 +9,6 @@ Features:
  5. Folder size tree for treemap visualization
 """
 
-import os
 import re
 import pathlib
 from collections import defaultdict

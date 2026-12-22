@@ -22,7 +22,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 import numpy as np
 

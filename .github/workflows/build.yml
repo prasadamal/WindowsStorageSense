@@ -21,16 +21,75 @@ env:
   PYTHON_VERSION: '3.11'
   NODE_VERSION: '24'
 
+# Actions are pinned to full commit SHAs (the tag is in the comment), so a moved
+# tag can never change what runs here. Dependabot or a manual bump updates both.
+
 jobs:
+  lint:
+    name: Lint (ruff + ESLint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: ruff (backend)
+        working-directory: backend
+        run: |
+          python -m pip install ruff==0.17.8 --quiet
+          ruff check .
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: ESLint (frontend)
+        working-directory: frontend
+        run: |
+          npm ci --silent --ignore-scripts
+          npm run lint
+
+  test-linux:
+    name: Backend tests (Linux, fast)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      # 7-Zip for the archive tests (Windows-only tests skip themselves here).
+      - name: Install 7-Zip
+        run: sudo apt-get install -y -q 7zip
+
+      - name: Install backend + test dependencies
+        working-directory: backend
+        run: python -m pip install -r requirements-dev.txt --quiet
+
+      - name: Run tests
+        working-directory: backend
+        run: python -m pytest -q
+
   test:
     name: Backend tests (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -51,26 +110,26 @@ jobs:
 
   build:
     name: Build on Windows
-    needs: test
+    needs: [test, test-linux, lint]
     runs-on: windows-latest
 
     steps:
       # ── Checkout ────────────────────────────────────────────────────────────
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       # ── Python setup ────────────────────────────────────────────────────────
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
 
       # ── Node setup ──────────────────────────────────────────────────────────
       - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -143,7 +202,7 @@ jobs:
 
       # ── Upload build artifact (always) ───────────────────────────────────────
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Adukku-installer
           if-no-files-found: error
@@ -154,7 +213,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Microsoft Store package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Adukku-store-package
           if-no-files-found: warn
@@ -164,7 +223,7 @@ jobs:
       # ── Create GitHub Release (tags only) ────────────────────────────────────
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           # latest.yml + installer + blockmap are what automatic updates read.
           files: |

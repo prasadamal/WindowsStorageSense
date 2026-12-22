@@ -12,6 +12,8 @@ Safety:
   never on single words, so shared folders such as ``AppData\\Roaming\\Microsoft``
   can never be offered for deletion. A missed leftover is harmless; a
   wrong match is not.
+* The uninstaller runs as a background job (start / status / cancel), so a
+  wizard left open for half an hour never holds up one of the API's workers.
 * Leftover deletion re-derives the leftover list on the server and only
   removes paths that are on it, and only once the app is no longer installed.
 """
@@ -20,7 +22,11 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
+import threading
+import time
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -157,8 +163,121 @@ def normalize_uninstall_command(cmd: str) -> str:
     return _MSI_MODIFY.sub(r"\1/X\2", cmd.strip())
 
 
+UNINSTALL_TIMEOUT = 1800        # seconds; then the uninstaller is stopped
+
+
+def _no_window() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop the shell and everything it started (the uninstaller itself)."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=30, creationflags=_no_window())
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:
+        pass
+    if proc.poll() is None:
+        proc.kill()
+
+
+class UninstallJob:
+    """One run of an app's own uninstaller, watched on a background thread."""
+
+    def __init__(self, app_name: str, command: str, timeout: float = UNINSTALL_TIMEOUT):
+        self.id = uuid.uuid4().hex[:12]
+        self.app_name = app_name
+        self.status = "running"          # running | done | failed | timed_out | cancelled
+        self.returncode: Optional[int] = None
+        self.stdout = ""
+        self.stderr = ""
+        self.error: Optional[str] = None
+        self.started = time.time()
+        self.finished: Optional[float] = None
+        self._timeout = timeout
+        self._cancelled = False
+        # UninstallString is a full command line as written by the app's
+        # installer (quoted path plus arguments), so it is run through the shell.
+        # It always comes from the registry, never from the client.
+        self._proc = subprocess.Popen(
+            command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, text=True, errors="replace",
+            **({} if os.name == "nt" else {"start_new_session": True}),
+        )
+        threading.Thread(target=self._watch, name=f"uninstall-{self.id}", daemon=True).start()
+
+    def _watch(self) -> None:
+        timed_out = False
+        try:
+            out, err = self._proc.communicate(timeout=self._timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_tree(self._proc)
+            out, err = self._proc.communicate()
+        except Exception as exc:              # pragma: no cover - defensive
+            _kill_tree(self._proc)
+            out, err = "", ""
+            self.error = str(exc)
+        self.stdout = (out or "")[-2000:]
+        self.stderr = (err or "")[-2000:]
+        self.returncode = self._proc.returncode
+        if self._cancelled:
+            self.status = "cancelled"
+        elif timed_out:
+            self.status = "timed_out"
+            self.error = "Uninstall timed out"
+        elif self.returncode == 0 and not self.error:
+            self.status = "done"
+        else:
+            self.status = "failed"
+        self.finished = time.time()
+
+    def cancel(self) -> None:
+        if self.status != "running":
+            return
+        self._cancelled = True
+        _kill_tree(self._proc)
+
+    def to_dict(self) -> dict:
+        return {
+            "job_id": self.id, "app_name": self.app_name, "status": self.status,
+            "success": self.status == "done", "returncode": self.returncode,
+            "stdout": self.stdout, "stderr": self.stderr, "error": self.error,
+            "seconds": round((self.finished or time.time()) - self.started, 1),
+        }
+
+
+_jobs: dict[str, UninstallJob] = {}
+_jobs_lock = threading.Lock()
+
+
+def _start_job(app_name: str, command: str, timeout: float = UNINSTALL_TIMEOUT) -> dict:
+    """Start *command* unless another uninstaller is still running (Windows
+    installers refuse to run side by side anyway)."""
+    with _jobs_lock:
+        busy = next((j for j in _jobs.values() if j.status == "running"), None)
+        if busy:
+            return {"success": False, "job_id": busy.id, "status": "busy",
+                    "error": f"The uninstaller for {busy.app_name} is still running. Finish it first."}
+        cutoff = time.time() - 3600       # forget finished jobs after an hour
+        for jid in [j.id for j in _jobs.values() if j.finished and j.finished < cutoff]:
+            _jobs.pop(jid, None)
+        try:
+            job = UninstallJob(app_name, command, timeout)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+        _jobs[job.id] = job
+    return {"success": True, "job_id": job.id, "status": "running"}
+
+
 def uninstall_app(app_name: str) -> dict:
-    """Run the registered Windows uninstaller for *app_name*."""
+    """Start the registered Windows uninstaller for *app_name* in the
+    background. Follow it with uninstall_status(job_id)."""
     if not HAS_WINREG:
         return {"success": False, "error": "The uninstaller is only available on Windows"}
     app = _find_registered_app(app_name)
@@ -167,26 +286,22 @@ def uninstall_app(app_name: str) -> dict:
     cmd = app["uninstall_cmd"]
     if not cmd:
         return {"success": False, "error": "This app does not register an uninstaller"}
-    try:
-        # UninstallString is a full command line as written by the app's
-        # installer (quoted path plus arguments), so it is run through the shell.
-        result = subprocess.run(
-            normalize_uninstall_command(cmd),
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=1800,
-        )
-        return {
-            "success": result.returncode == 0,
-            "returncode": result.returncode,
-            "stdout": result.stdout[-2000:],
-            "stderr": result.stderr[-2000:],
-        }
-    except subprocess.TimeoutExpired:
-        return {"success": False, "error": "Uninstall timed out"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    return _start_job(app["name"], normalize_uninstall_command(cmd))
+
+
+def uninstall_status(job_id: str) -> Optional[dict]:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+    return job.to_dict() if job else None
+
+
+def cancel_uninstall(job_id: str) -> Optional[dict]:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+    if job is None:
+        return None
+    job.cancel()
+    return job.to_dict()
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,6 @@ Pure parsing and grouping live here and are tested everywhere; only
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlparse
