@@ -212,26 +212,43 @@ class UninstallJob:
         threading.Thread(target=self._watch, name=f"uninstall-{self.id}", daemon=True).start()
 
     def _watch(self) -> None:
+        # Output is read on side threads and the end is taken from the shell
+        # itself: a program the uninstaller left running can keep the pipes
+        # open, and that must not keep the job "running".
+        out_chunks: list[str] = []
+        err_chunks: list[str] = []
+
+        def read(stream, sink):
+            try:
+                sink.append(stream.read())
+            except Exception:
+                pass
+
+        readers = [threading.Thread(target=read, args=(self._proc.stdout, out_chunks), daemon=True),
+                   threading.Thread(target=read, args=(self._proc.stderr, err_chunks), daemon=True)]
+        for r in readers:
+            r.start()
         timed_out = False
         try:
-            out, err = self._proc.communicate(timeout=self._timeout)
+            self._proc.wait(timeout=self._timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             _kill_tree(self._proc)
-            out, err = self._proc.communicate()
-        except Exception as exc:              # pragma: no cover - defensive
-            _kill_tree(self._proc)
-            out, err = "", ""
-            self.error = str(exc)
-        self.stdout = (out or "")[-2000:]
-        self.stderr = (err or "")[-2000:]
+            try:
+                self._proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+                pass
+        for r in readers:
+            r.join(timeout=2)
+        self.stdout = "".join(out_chunks)[-2000:]
+        self.stderr = "".join(err_chunks)[-2000:]
         self.returncode = self._proc.returncode
         if self._cancelled:
             self.status = "cancelled"
         elif timed_out:
             self.status = "timed_out"
             self.error = "Uninstall timed out"
-        elif self.returncode == 0 and not self.error:
+        elif self.returncode == 0:
             self.status = "done"
         else:
             self.status = "failed"

@@ -91,9 +91,10 @@ def _run_7z(args: list[str], timeout: float = 300,
     kw = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
     r = subprocess.run([require_tool("7z"), *args], capture_output=True, timeout=timeout,
                        creationflags=no_window_flags(), **kw)
+    # Decoded by hand, so Windows line ends are turned into "\n" here as text mode did.
     return subprocess.CompletedProcess(r.args, r.returncode,
-                                       r.stdout.decode("utf-8", "replace"),
-                                       r.stderr.decode("utf-8", "replace"))
+                                       r.stdout.decode("utf-8", "replace").replace("\r\n", "\n"),
+                                       r.stderr.decode("utf-8", "replace").replace("\r\n", "\n"))
 
 
 # ---------------------------------------------------------------------------
