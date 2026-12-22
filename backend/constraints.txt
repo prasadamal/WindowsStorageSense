@@ -1,0 +1,3 @@
+# Held back on purpose: opentelemetry-api releases have broken FastAPI before
+# (main failed this way). Move forward only after the tests pass.
+opentelemetry-api==1.45.0

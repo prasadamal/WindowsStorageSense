@@ -13,7 +13,30 @@ from pathlib import Path
 from trash import trash_paths
 
 
-DOWNLOADS_PATH = Path.home() / "Downloads"
+_DEFAULT_DOWNLOADS = Path.home() / "Downloads"
+DOWNLOADS_PATH = _DEFAULT_DOWNLOADS
+
+
+def downloads_dir_() -> str:
+    """Where Windows really keeps Downloads (it may have been moved to another
+    drive, e.g. by Organise my PC), falling back to the usual place."""
+    if DOWNLOADS_PATH is not _DEFAULT_DOWNLOADS:      # set explicitly (tests)
+        return str(DOWNLOADS_PATH)
+    try:
+        from organiser import known_folders
+        p = known_folders.current("Downloads")
+        if p and os.path.isdir(p):
+            return p
+    except Exception:
+        pass
+    try:
+        from content_search.rules import _shell_folders
+        p = _shell_folders().get("Downloads")
+        if p and os.path.isdir(p):
+            return p
+    except Exception:
+        pass
+    return str(_DEFAULT_DOWNLOADS)
 
 ORGANIZER_MAP: dict[str, str] = {
     # Images
@@ -41,7 +64,7 @@ ORGANIZER_MAP: dict[str, str] = {
 
 
 def list_downloads(stale_days: int = 90) -> dict:
-    downloads_dir = str(DOWNLOADS_PATH)
+    downloads_dir = downloads_dir_()
     if not os.path.isdir(downloads_dir):
         return {"path": downloads_dir, "exists": False, "files": [], "total_bytes": 0}
 
@@ -97,53 +120,87 @@ def list_downloads(stale_days: int = 90) -> dict:
     }
 
 
-def organize_downloads(dry_run: bool = False) -> dict:
-    """
-    Move files in the Downloads folder into category subfolders.
-    With *dry_run* nothing is moved; the planned moves are returned.
-    """
-    downloads_dir = str(DOWNLOADS_PATH)
-    if not os.path.isdir(downloads_dir):
-        return {"success": False, "error": "Downloads folder not found"}
+# Downloads still arriving (browsers, torrent apps) and files from the last hour
+# are never moved: the program writing them would lose them.
+PARTIAL_EXTS = frozenset(".crdownload .part .partial .download .opdownload .tmp .!ut .!qb .aria2 .bc! .dlpart".split())
+RECENT_SECONDS = 3600
 
-    moved = 0
-    errors = []
-    operations = []
 
+def plan_organize(now: float | None = None) -> dict:
+    """Which files in Downloads would move into type folders (Images,
+    Documents...), and which stay and why. Nothing is moved here."""
+    import time as _time
+
+    import safety
+    from organiser.classify import never_touch
+    from content_search.rules import is_secret_file
+
+    now = now or _time.time()
+    root = downloads_dir_()
+    if not os.path.isdir(root):
+        return {"success": False, "error": "Downloads folder not found", "ops": [], "skipped": []}
+    ops, skipped, taken = [], [], set()
     try:
-        entries = list(os.scandir(downloads_dir))
+        entries = list(os.scandir(root))
     except OSError as e:
-        return {"success": False, "error": str(e)}
-
+        return {"success": False, "error": str(e), "ops": [], "skipped": []}
     for entry in entries:
-        if not entry.is_file(follow_symlinks=False):
+        try:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
             continue
-        ext = Path(entry.name).suffix.lower()
+        name = entry.name
+        ext = Path(name).suffix.lower()
+        attrs = getattr(st, "st_file_attributes", 0)
+        reason = None
+        if ext in PARTIAL_EXTS:
+            reason = "still downloading"
+        elif now - st.st_mtime < RECENT_SECONDS:
+            reason = "downloaded in the last hour"
+        elif attrs & 0x6 or name.startswith("."):
+            reason = "hidden or system file"
+        elif never_touch(name) or is_secret_file(name):
+            reason = "settings, shortcut or secret file"
+        else:
+            reason = safety.check_modifiable(entry.path)
+        if reason:
+            skipped.append({"name": name, "reason": reason})
+            continue
         category = ORGANIZER_MAP.get(ext, "Other")
-        dest_dir = os.path.join(downloads_dir, category)
-        target = os.path.join(dest_dir, entry.name)
-        stem, suffix = os.path.splitext(entry.name)
+        dest_dir = os.path.join(root, category)
+        stem, suffix = os.path.splitext(name)
+        target = os.path.join(dest_dir, name)
         n = 1
-        while os.path.exists(target):
+        while os.path.exists(target) or target in taken:
             target = os.path.join(dest_dir, f"{stem} ({n}){suffix}")
             n += 1
-        operations.append({"from": entry.path, "to": target})
-        if dry_run:
-            continue
-        try:
-            os.makedirs(dest_dir, exist_ok=True)
-            shutil.move(entry.path, target)
-            moved += 1
-        except (OSError, shutil.Error) as e:
-            errors.append(f"{entry.name}: {e}")
+        taken.add(target)
+        ops.append({"action": "move", "src": entry.path, "dst": target, "size": st.st_size, "mtime": st.st_mtime,
+                    "unit": False, "source_root": root, "name": name})
+    return {"success": True, "ops": ops, "skipped": skipped}
 
-    return {
-        "success": True,
-        "dry_run": dry_run,
-        "files_moved": len(operations) if dry_run else moved,
-        "operations": operations if dry_run else [],
-        "errors": errors,
-    }
+
+def organize_downloads(dry_run: bool = True, wait: bool = False) -> dict:
+    """Preview (dry_run) or start sorting Downloads into type folders. Runs
+    through Organise my PC's engine: journal, progress, and Undo."""
+    plan = plan_organize()
+    if not plan["success"]:
+        return plan
+    ops = plan["ops"]
+    result = {"success": True, "dry_run": dry_run, "files_moved": len(ops),
+              "operations": [{"from": o["src"], "to": o["dst"]} for o in ops[:500]],
+              "skipped": plan["skipped"][:200], "skipped_count": len(plan["skipped"]), "errors": []}
+    if dry_run or not ops:
+        return result
+    from organiser import api as organiser_api
+    runner = organiser_api.runner()
+    run_id = runner.start(ops, {"kind": "downloads", "items": len(ops)}, remove_empty=False)
+    if wait:
+        runner.wait(60)
+    result["run_id"] = run_id
+    return result
 
 
 def delete_stale_downloads(stale_days: int = 90, dry_run: bool = False) -> dict:
