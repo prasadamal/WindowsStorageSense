@@ -9,10 +9,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 import archive_engine as ae
+import work
 from auth import sign_path
 from tools import ToolMissing
 
-router = APIRouter()
+router = APIRouter(route_class=work.WorkRoute)
 
 
 def _fail(exc: Exception) -> HTTPException:
@@ -35,6 +36,7 @@ class ListRequest(BaseModel):
 
 
 @router.post("/archive/list")
+@work.reads("Opening {path}")
 def list_archive(req: ListRequest):
     try:
         return ae.list_archive(_archive(req.path), req.password)
@@ -53,6 +55,7 @@ class ExtractRequest(BaseModel):
 
 
 @router.post("/archive/extract")
+@work.reads("Starting")
 def extract(req: ExtractRequest):
     path = _archive(req.path)
     dest = req.dest or ae.default_extract_folder(path)
@@ -69,6 +72,7 @@ class IntegrityRequest(BaseModel):
 
 
 @router.post("/archive/test")
+@work.reads("Starting")
 def integrity(req: IntegrityRequest):
     try:
         return ae.test_archive(_archive(req.path), req.password).to_dict()
@@ -86,6 +90,7 @@ class CreateRequest(BaseModel):
 
 
 @router.post("/archive/create")
+@work.reads("Starting")
 def create(req: CreateRequest):
     if not os.path.isabs(req.archive_path):
         raise HTTPException(400, "An absolute archive path is required")
@@ -105,6 +110,7 @@ def job_status(job_id: str):
 
 
 @router.post("/archive/jobs/{job_id}/cancel")
+@work.reads()
 def job_cancel(job_id: str):
     job = ae.get_job(job_id)
     if not job:
@@ -120,6 +126,7 @@ class PreviewRequest(BaseModel):
 
 
 @router.post("/archive/preview")
+@work.reads("Opening {item}")
 def preview(req: PreviewRequest):
     """Extract one entry to a temporary folder so a viewer can open it."""
     try:

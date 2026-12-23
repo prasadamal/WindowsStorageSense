@@ -37,6 +37,7 @@ except ImportError:  # non-Windows (tests, development)
     winreg = None
     HAS_WINREG = False
 
+import work
 from safety import check_modifiable
 from trash import path_size, trash_paths
 
@@ -120,7 +121,7 @@ def _get_exe_last_used(install_location: str) -> Optional[str]:
     if not install_location or not os.path.isdir(install_location):
         return None
     latest = 0.0
-    for root, _, files in os.walk(install_location):
+    for root, _, files in work.walk(install_location):
         for f in files:
             if f.lower().endswith(".exe"):
                 try:

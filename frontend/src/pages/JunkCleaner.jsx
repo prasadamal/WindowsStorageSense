@@ -64,7 +64,7 @@ export default function JunkCleaner() {
       setResult(res.data);
       setSelected(new Set());
       loadJunk();
-    } catch {}
+    } catch (err) { setResult({ failed: err.message }); }
     setCleaning(false);
   };
 
@@ -99,7 +99,7 @@ export default function JunkCleaner() {
           <p className="text-green-300 font-medium">
             {result.moved_to_recycle_bin_bytes > 0 && `Moved ${formatBytes(result.moved_to_recycle_bin_bytes)} to the Recycle Bin. `}
             {result.permanently_freed_bytes > 0 && `Emptied the Recycle Bin (${formatBytes(result.permanently_freed_bytes)} freed). `}
-            {!result.moved_to_recycle_bin_bytes && !result.permanently_freed_bytes && 'Nothing was removed. '}
+            {result.failed || (!result.moved_to_recycle_bin_bytes && !result.permanently_freed_bytes && 'Nothing was removed. ')}
             {result.error_count > 0 && `${result.error_count} file(s) were in use or locked and were skipped.`}
           </p>
           {result.moved_to_recycle_bin_bytes > 0 && (

@@ -1,4 +1,5 @@
 import os
+import shutil
 
 import smart_optimizer as so
 from helpers import write
@@ -66,13 +67,13 @@ def test_merge_keeps_source_when_something_is_left(fake_windows, monkeypatch):
     dst = fake_windows.documents / "Movies"
     write(src / "a.mkv")
     stuck = write(src / "locked.mkv")
-    real_move = so.shutil.move
+    real_move = shutil.move
 
     def flaky_move(a, b):
         if os.path.basename(a) == "locked.mkv":
             raise OSError("in use")
         return real_move(a, b)
 
-    monkeypatch.setattr(so.shutil, "move", flaky_move)
+    monkeypatch.setattr(shutil, "move", flaky_move)
     result = so.merge_folders(str(src), str(dst), dry_run=False)
     assert result["errors"] and stuck.exists() and result["left_behind"] == 1

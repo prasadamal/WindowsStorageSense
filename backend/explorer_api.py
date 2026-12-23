@@ -12,8 +12,9 @@ from pydantic import BaseModel
 import explorer_ops as ops
 import recycle_bin
 import win_shell
+import work
 
-router = APIRouter(prefix="/explorer", tags=["explorer"])
+router = APIRouter(prefix="/explorer", tags=["explorer"], route_class=work.WorkRoute)
 
 
 class TransferRequest(BaseModel):
@@ -54,11 +55,13 @@ class PathRequest(BaseModel):
 # -- transfers -------------------------------------------------------------
 
 @router.post("/transfer/plan")
+@work.reads("Looking at {destination}")
 def transfer_plan(req: PlanRequest):
     return ops.plan_transfer(req.paths, req.destination, req.mode)
 
 
 @router.post("/transfer")
+@work.reads("Starting")
 def transfer_start(req: TransferRequest):
     return ops.start_transfer(req.paths, req.destination, req.mode, req.conflict)
 
@@ -77,6 +80,7 @@ def transfer_status(job_id: int):
 
 
 @router.post("/transfer/{job_id}/{action}")
+@work.reads()
 def transfer_control(job_id: int, action: Literal["pause", "resume", "cancel"]):
     try:
         return ops.control(job_id, action)
@@ -93,6 +97,7 @@ def undo_peek():
 
 
 @router.post("/undo")
+@work.changes("Undoing", safe="Please check the files you were putting back.")
 def undo():
     return ops.undo_last(restore_from_bin=lambda paths, since: recycle_bin.restore_paths(paths, since))
 
@@ -100,6 +105,7 @@ def undo():
 # -- Recycle Bin -----------------------------------------------------------
 
 @router.get("/recycle-bin")
+@work.reads("Opening the Recycle Bin")
 def recycle_bin_list():
     items = recycle_bin.list_items()
     return {"items": items[:5000], "count": len(items), "bytes": sum(i["size_bytes"] for i in items),
@@ -107,13 +113,27 @@ def recycle_bin_list():
 
 
 @router.post("/recycle-bin/restore")
+@work.changes("Putting items back from the Recycle Bin", safe="What was not put back is still in the Recycle Bin.")
 def recycle_bin_restore(req: RestoreRequest):
     return recycle_bin.restore(req.ids)
+
+
+# -- what is it (asked by the window's own process, which never looks itself) -----
+
+@router.post("/what")
+@work.reads()
+def what(req: PathsRequest):
+    """'folder', 'file' or None (not there) for each path."""
+    def one(p: str):
+        work.check()
+        return "folder" if os.path.isdir(p) else "file" if os.path.lexists(p) else None
+    return {"what": [one(p) for p in req.paths[:1000]]}
 
 
 # -- properties ------------------------------------------------------------
 
 @router.get("/properties")
+@work.reads("Measuring {path}")
 def item_properties(path: str):
     try:
         return ops.properties(path)
@@ -124,6 +144,7 @@ def item_properties(path: str):
 
 
 @router.post("/windows-properties")
+@work.reads("Asking Windows")
 def windows_properties(req: PathRequest):
     try:
         return win_shell.show_properties(req.path)
@@ -142,6 +163,7 @@ def clipboard_read():
 
 
 @router.post("/clipboard")
+@work.reads("Asking Windows")
 def clipboard_write(req: ClipboardRequest):
     try:
         return win_shell.write_clipboard(req.paths, req.mode)
@@ -150,6 +172,7 @@ def clipboard_write(req: ClipboardRequest):
 
 
 @router.get("/shell-verbs")
+@work.reads("Asking Windows")
 def shell_verbs(path: str):
     try:
         return {"verbs": win_shell.list_verbs(path)}
@@ -158,6 +181,7 @@ def shell_verbs(path: str):
 
 
 @router.post("/shell-verb")
+@work.reads("Asking Windows")
 def shell_verb(req: VerbRequest):
     try:
         return win_shell.run_verb(req.path, req.verb)

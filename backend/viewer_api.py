@@ -21,11 +21,12 @@ from pydantic import BaseModel
 
 import image_engine as img
 import media_engine as me
+import work
 from auth import sign_path
 from file_kinds import kind_of, media_type, natural_key
 from tools import ToolMissing, tool_status
 
-router = APIRouter()
+router = APIRouter(route_class=work.WorkRoute)
 
 # Served files must never be interpreted as a page by the UI's origin.
 SAFE_HEADERS = {
@@ -61,6 +62,7 @@ class SignRequest(BaseModel):
 
 
 @router.post("/view/sign")
+@work.reads()
 def sign(req: SignRequest):
     """Signed query strings for files the UI wants to load in media elements."""
     return {"signed": {p: sign_path(p) for p in req.paths[:5000] if p and os.path.isabs(p)}}
@@ -80,6 +82,7 @@ def capabilities():
 
 
 @router.get("/view/info")
+@work.reads("Opening {p}")
 def info(p: str):
     path = _existing_file(p)
     st = os.stat(path)
@@ -93,6 +96,7 @@ class SiblingsRequest(BaseModel):
 
 
 @router.post("/view/siblings")
+@work.reads("Looking at the folder")
 def siblings(req: SiblingsRequest):
     """Files of the same kind in the same folder, in natural order (the playlist)."""
     folder = os.path.dirname(req.path)
@@ -126,6 +130,7 @@ def file(p: str):
 # ---------------------------------------------------------------------------
 
 @router.get("/view/probe")
+@work.reads("Opening {p}")
 def probe(p: str):
     path = _existing_file(p)
     try:
@@ -157,14 +162,17 @@ async def stream(
     max_height: Optional[int] = Query(None, ge=144, le=4320),
 ):
     """Fragmented MP4 made on the fly by FFmpeg (remux, transcode or audio)."""
-    path = _existing_file(p)
-    try:
-        args, mtype = await run_in_threadpool(
-            me.build_stream_command, path, mode=mode, start=start, video_ord=v, audio_ord=a,
-            burn_sub_ord=burn, max_height=max_height)
-        proc = await run_in_threadpool(me.StreamProcess, args)
-    except Exception as exc:
-        raise _media_error(exc)
+    # Never look at the file here on the server's own loop: on a drive that has
+    # gone away that one question would stop every other request.
+    def prepare():
+        path = _existing_file(p)
+        try:
+            args, mtype = me.build_stream_command(
+                path, mode=mode, start=start, video_ord=v, audio_ord=a, burn_sub_ord=burn, max_height=max_height)
+            return me.StreamProcess(args), mtype
+        except Exception as exc:
+            raise _media_error(exc)
+    proc, mtype = await work.call(prepare, label="Opening the video", path=p, media=True)
 
     first = await anyio.to_thread.run_sync(proc.read, 64 * 1024, abandon_on_cancel=True)
     if not first:
@@ -270,6 +278,7 @@ def image_meta(p: str):
 # ---------------------------------------------------------------------------
 
 @router.get("/view/text")
+@work.reads("Opening {p}")
 def text(p: str):
     path = _existing_file(p)
     size = os.path.getsize(path)
@@ -289,6 +298,7 @@ class PathRequest(BaseModel):
 
 
 @router.post("/view/print")
+@work.reads("Printing")
 def print_file(req: PathRequest):
     """Print with the program Windows uses for this file type."""
     path = _existing_file(req.path)
@@ -302,6 +312,7 @@ def print_file(req: PathRequest):
 
 
 @router.post("/view/wallpaper")
+@work.reads("Setting the wallpaper")
 def set_wallpaper(req: PathRequest):
     """Set an image as the desktop background (converted to JPEG if needed)."""
     path = _existing_file(req.path)
@@ -328,6 +339,7 @@ def set_wallpaper(req: PathRequest):
 
 
 @router.post("/view/reveal")
+@work.reads("Opening File Explorer")
 def reveal(req: PathRequest):
     """Show the file selected in File Explorer."""
     path = _existing_file(req.path)

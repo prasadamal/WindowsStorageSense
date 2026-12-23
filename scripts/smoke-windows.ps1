@@ -41,6 +41,25 @@ try {
     $app.Refresh()
     if ($app.HasExited) { throw 'Installed application did not stay running' }
     Write-Host 'Installed application booted with its bundled backend.'
+
+    # The background part is ended the hard way, as a crash would: the window has
+    # to stay, and has to start it again by itself.
+    $old = Get-Process -Name main -ErrorAction Stop | Where-Object { $_.Path -eq $backendExe }
+    if (-not $old) { throw 'The backend process was not found' }
+    $old | Stop-Process -Force
+    $deadline = (Get-Date).AddSeconds(60)
+    $health = $null
+    do {
+        Start-Sleep -Seconds 1
+        $new = Get-Process -Name main -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $backendExe -and $old.Id -notcontains $_.Id }
+        if ($new) {
+            try { $health = Invoke-RestMethod 'http://127.0.0.1:8765/health' -TimeoutSec 2 } catch { $health = $null }
+        }
+    } while (-not ($health -and $health.status -eq 'ok') -and (Get-Date) -lt $deadline)
+    $app.Refresh()
+    if ($app.HasExited) { throw 'The window closed when its backend was ended' }
+    if (-not ($health -and $health.status -eq 'ok')) { throw 'The backend was not started again after it was ended' }
+    Write-Host 'The backend was ended and came back by itself.'
 } finally {
     if ($app -and -not $app.HasExited) {
         & taskkill.exe /PID $app.Id /T /F | Out-Host

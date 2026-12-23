@@ -40,6 +40,7 @@ import OrganisePage from './pages/OrganisePage';
 import BackupPage from './pages/BackupPage';
 import useComingUpNotice from './comingup/useComingUpNotice';
 import { UpdateBanner } from './settings/AppCards';
+import { BackendBanner, WorkBar } from './work/WorkBar';
 
 // ---------------------------------------------------------------------------
 // Navigation: six areas in the sidebar, each with tabs along the top.
@@ -168,12 +169,14 @@ function AppShell({ children, onCommandPalette }) {
       <Sidebar onCommandPalette={onCommandPalette} />
       <main className="flex-1 flex flex-col min-w-0 bg-surface-900">
         <UpdateBanner />
+        <BackendBanner />
         <AreaTabs />
         <div className="flex-1 min-h-0 overflow-auto">
           <ErrorBoundary>
             {children}
           </ErrorBoundary>
         </div>
+        <WorkBar />
       </main>
     </div>
   );
@@ -249,7 +252,13 @@ function AppInner() {
       <Routes>
         {!onboardingComplete ? (
           <>
-            <Route path="/onboarding" element={<OnboardingPage />} />
+            <Route path="/onboarding" element={(
+              <div className="flex h-full flex-col">
+                <BackendBanner />
+                <div className="min-h-0 flex-1 overflow-auto"><OnboardingPage /></div>
+                <WorkBar />
+              </div>
+            )} />
             <Route path="*" element={<Navigate to="/onboarding" replace />} />
           </>
         ) : (

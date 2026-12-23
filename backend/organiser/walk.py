@@ -22,6 +22,7 @@ import os
 from typing import Iterable, Optional
 
 import safety
+import work
 from content_search.rules import is_secret_file, skip_dir_name
 
 from .classify import VIDEO_EXTS, kind_of, name_date, never_touch, photo_taken
@@ -131,6 +132,7 @@ def _folder_stats(path: str, limit: int = 200_000) -> dict:
     stack = [path]
     while stack:
         cur = stack.pop()
+        work.check(cur)
         try:
             with os.scandir(cur) as it:
                 entries = list(it)
@@ -277,6 +279,7 @@ def collect(sources: list[dict], keep_folders_together: bool = True, use_photo_d
         stack = [(root, "")]
         while stack:
             folder, rel = stack.pop()
+            work.check(folder)
             try:
                 with os.scandir(folder) as it:
                     entries = list(it)

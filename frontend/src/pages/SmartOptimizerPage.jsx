@@ -109,7 +109,7 @@ function EmptyFoldersTab({ scanPaths }) {
       {result && (
         <div className="flex items-center gap-2 p-3 bg-green-900/20 border border-green-700/40 rounded-lg text-green-300 text-sm">
           <CheckCircle className="w-4 h-4 flex-shrink-0" />
-          Deleted {result.deleted} folder(s). {result.errors?.length > 0 && `${result.errors.length} error(s).`}
+          Deleted {result.deleted} folder(s). {result.errors?.length > 0 && `${result.errors.length} error(s): ${result.errors[0]}`}
         </div>
       )}
 
@@ -180,7 +180,7 @@ function SimilarFoldersTab({ scanPaths }) {
       const res = await api.post('/optimizer/merge-folders', { source: src, destination: dst, dry_run: true });
       setPreview(res.data);
     } catch (e) {
-      setPreview({ error: e.response?.data?.detail || 'Preview failed' });
+      setPreview({ error: e.message || 'Preview failed' });
     }
   };
 
@@ -192,7 +192,7 @@ function SimilarFoldersTab({ scanPaths }) {
       setMergeResult(res.data);
       setPreview(null);
     } catch (e) {
-      setMergeResult({ error: e.response?.data?.detail || 'Merge failed' });
+      setMergeResult({ error: e.message || 'Merge failed' });
     }
   };
 
@@ -213,7 +213,9 @@ function SimilarFoldersTab({ scanPaths }) {
           mergeResult.error ? 'bg-red-900/20 border border-red-700/40 text-red-300' : 'bg-green-900/20 border border-green-700/40 text-green-300'
         }`}>
           {mergeResult.error ? <AlertCircle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
-          {mergeResult.error || `Merged ${mergeResult.moved} files successfully.`}
+          {mergeResult.error || (mergeResult.errors?.length
+            ? `Moved ${mergeResult.moved} files. Not everything was merged: ${mergeResult.errors.slice(0, 3).join(' · ')}`
+            : `Merged ${mergeResult.moved} files successfully.`)}
         </div>
       )}
 
@@ -496,13 +498,22 @@ function ScatteredFilesTab({ scanPaths }) {
     }
 
     setConsolidating(true);
+    let moved = 0;
+    const errors = [];
     try {
       for (const [dest, paths] of Object.entries(byDest)) {
-        await api.post('/optimizer/scattered-files/consolidate', { paths, destination: dest });
+        const { data } = await api.post('/optimizer/scattered-files/consolidate', { paths, destination: dest });
+        moved += data.moved?.length ?? 0;
+        errors.push(...(data.errors || []));
+        if (errors.some((e) => String(e).startsWith('Stopped'))) break; // Stop means all of it
       }
-      setResult({ moved: selFiles.length });
-      setFiles((prev) => prev.filter((f) => !selected.has(f.path)));
+    } catch (e) { errors.push(e.message); }
+    try {
+      setResult({ moved, errors });
       setSelected(new Set());
+      // Ask again rather than guess which files went.
+      if (errors.length) { await scan(); setResult({ moved, errors }); }
+      else setFiles((prev) => prev.filter((f) => !selected.has(f.path)));
     } finally { setConsolidating(false); }
   };
 
@@ -522,7 +533,7 @@ function ScatteredFilesTab({ scanPaths }) {
 
       {result && (
         <div className="flex items-center gap-2 p-3 bg-green-900/20 border border-green-700/40 rounded-lg text-green-300 text-sm">
-          <CheckCircle className="w-4 h-4" /> Moved {result.moved} file(s) to their library folders.
+          <CheckCircle className="w-4 h-4" /> Moved {result.moved} file(s) to their library folders.{result.errors?.length > 0 && ` ${result.errors.slice(0, 3).join(' · ')}`}
         </div>
       )}
 

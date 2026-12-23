@@ -160,7 +160,7 @@ jobs:
 
       - name: Run frontend unit tests
         working-directory: frontend
-        run: node --test src/viewers/csv.test.mjs src/find/findUtils.test.mjs src/home/homeUtils.test.mjs src/comingup/comingUpUtils.test.mjs src/organise/organiseUtils.test.mjs src/files/explorerUtils.test.mjs
+        run: node --test src/viewers/csv.test.mjs src/find/findUtils.test.mjs src/home/homeUtils.test.mjs src/comingup/comingUpUtils.test.mjs src/organise/organiseUtils.test.mjs src/files/explorerUtils.test.mjs src/work/workUtils.test.mjs electron/keeper.test.js
 
       - name: Build React frontend
         working-directory: frontend

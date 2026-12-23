@@ -10,16 +10,16 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 import database
 import safety
+import work
 from scanner import list_drives
 
 from . import executor, known_folders, planner, settings as cfg, walk
 
-router = APIRouter(prefix="/organiser")
+router = APIRouter(prefix="/organiser", route_class=work.WorkRoute)
 SETTINGS_KEY = "organiser_settings"
 PLAN_TTL = 3600
 
@@ -35,6 +35,13 @@ def runner() -> executor.Runner:
     return _runner
 
 
+def busy() -> list[str]:
+    return ["Organising your files"] if _runner is not None and _runner.running else []
+
+
+work.background_jobs.append(busy)
+
+
 def _games() -> list[dict]:
     try:
         from game_library import get_games_from_db
@@ -43,9 +50,22 @@ def _games() -> list[dict]:
         return []
 
 
+def _answering_drives() -> list[dict]:
+    """Nothing is planned for a drive that is not answering."""
+    return [d for d in list_drives() if not d.get("not_answering")]
+
+
+def mark_interrupted_runs() -> None:
+    conn = database.get_connection()
+    try:
+        executor.mark_interrupted(conn)
+    finally:
+        conn.close()
+
+
 def _drives(roles: dict) -> list[dict]:
     out = []
-    for d in list_drives():
+    for d in _answering_drives():
         root = d["path"]
         out.append({"root": root, "label": d.get("label") or root, "free": d.get("free_bytes") or 0,
                     "total": d.get("total_bytes") or 0, "drive_type": d.get("drive_type"),
@@ -100,11 +120,12 @@ def _collections_for(paths: list[str]) -> dict:
 
 
 @router.get("/setup")
+@work.reads("Looking at your drives")
 def setup():
     settings = cfg.resolve(_stored())
     games = _games()
     suggested = planner.suggest_roles(
-        [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in list_drives()],
+        [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in _answering_drives()],
         _system_root(), [g.get("install_path") or "" for g in games])
     roles = {**suggested, **(settings.get("drive_roles") or {})}
     drives = _drives(roles)
@@ -125,6 +146,7 @@ class SettingsBody(BaseModel):
 
 
 @router.post("/settings")
+@work.reads("Working")
 def save_settings(body: SettingsBody):
     s = cfg.resolve(body.settings, body.style)
     database.set_setting(SETTINGS_KEY, json.dumps(s))
@@ -136,7 +158,7 @@ def make_plan(settings: dict) -> dict:
     games = _games()
     if not roles:
         roles = planner.suggest_roles(
-            [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in list_drives()],
+            [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in _answering_drives()],
             _system_root(), [g.get("install_path") or "" for g in games])
     drives = _drives(roles)
     def usable(path: str) -> bool:
@@ -181,9 +203,10 @@ class PlanBody(BaseModel):
 
 
 @router.post("/plan")
-async def plan(body: PlanBody):
+@work.reads("Making a plan (nothing is moved yet)")
+def plan(body: PlanBody):
     settings = cfg.resolve(body.settings if body.settings is not None else _stored(), body.style)
-    p = await run_in_threadpool(make_plan, settings)
+    p = make_plan(settings)
     pid = uuid.uuid4().hex
     with _plans_lock:
         now = time.time()
@@ -216,6 +239,7 @@ class ApplyBody(BaseModel):
 
 
 @router.post("/apply")
+@work.reads("Starting")
 def apply(body: ApplyBody):
     if not body.confirm:
         raise HTTPException(400, "Confirm first")
@@ -241,6 +265,7 @@ def status():
 
 
 @router.post("/cancel")
+@work.reads("Stopping")
 def cancel():
     runner().cancel()
     return {"cancelled": True}
@@ -263,6 +288,7 @@ def runs():
 
 
 @router.post("/runs/{run_id}/undo")
+@work.reads("Starting")
 def undo(run_id: int):
     try:
         runner().undo(run_id)
@@ -278,7 +304,7 @@ def undo(run_id: int):
 def _size_with_budget(path: str, seconds: float) -> tuple[int, bool]:
     deadline = time.monotonic() + seconds
     total = 0
-    for dp, dirs, files in os.walk(path):
+    for dp, dirs, files in work.walk(path):
         dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(dp, d))]
         for f in files:
             try:
@@ -291,6 +317,7 @@ def _size_with_budget(path: str, seconds: float) -> tuple[int, bool]:
 
 
 @router.get("/system-drive")
+@work.reads("Measuring the Windows drive")
 def system_drive():
     root = _system_root()
     d = next((x for x in list_drives() if safety.normalize(x["path"]).rstrip("\\") == safety.normalize(root).rstrip("\\")), None)
@@ -322,7 +349,7 @@ def _windows_folders() -> tuple[list[dict], dict]:
     roles = settings.get("drive_roles") or {}
     if not roles:
         roles = planner.suggest_roles(
-            [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in list_drives()],
+            [{"root": d["path"], "total": d.get("total_bytes"), "drive_type": d.get("drive_type")} for d in _answering_drives()],
             _system_root(), [g.get("install_path") or "" for g in _games()])
     files_drive = planner._target_drive(_drives(roles), "files")
     return known_folders.describe(files_drive, _system_root(), settings["destination_folder"],
@@ -349,6 +376,7 @@ def _chosen(names: list[str]) -> list[dict]:
 
 
 @router.post("/windows-folders/plan")
+@work.reads("Looking at your Windows folders")
 def windows_folders_plan(body: FoldersBody):
     p = known_folders.plan(_chosen(body.names))
     return {"items": p["items"], "bytes": p["bytes"], "left_alone": p["left_alone"],
@@ -356,6 +384,7 @@ def windows_folders_plan(body: FoldersBody):
 
 
 @router.post("/windows-folders/move")
+@work.reads("Starting")
 def windows_folders_move(body: FoldersBody):
     if not body.confirm:
         raise HTTPException(400, "Confirm first")

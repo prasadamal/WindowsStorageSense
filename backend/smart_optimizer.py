@@ -10,7 +10,6 @@ Features:
 """
 
 import os
-import shutil
 import pathlib
 import platform
 import subprocess
@@ -30,6 +29,9 @@ from safety import (
     user_scan_root_problem,
 )
 from trash import trash_paths
+from file_explorer import safe_move
+import drives
+import work
 
 
 # ---------------------------------------------------------------------------
@@ -40,12 +42,9 @@ def _dir_size(p: pathlib.Path) -> int:
     """Recursively sum file sizes under a directory."""
     total = 0
     try:
-        for entry in p.rglob("*"):
-            if entry.is_file():
-                try:
-                    total += entry.stat().st_size
-                except OSError:
-                    pass
+        for entry in work.everything_under(p):
+            st = work.regular_file(entry)
+            total += st.st_size if st else 0
     except (PermissionError, OSError):
         pass
     return total
@@ -64,6 +63,7 @@ def _human(n: int) -> str:
 # into or offered: see safety.skip_in_user_scan().
 def _collect_empty(path: str, found: list[str]) -> bool:
     """Return True if *path* holds no files at any depth; record empty dirs."""
+    work.check(path)
     try:
         entries = list(os.scandir(path))
     except OSError:
@@ -263,8 +263,13 @@ def merge_folders(source: str, destination: str, dry_run: bool = True) -> dict:
     errors: list[str] = []
     planned: set[str] = set()
 
-    for root, _dirs, files in os.walk(src, followlinks=False):
-        for name in files:
+    stopped = False
+    for root, _dirs, files in work.walk(src, followlinks=False):
+        for name in [] if stopped else files:
+            if not dry_run and work.stopping():
+                errors.append("Stopped: the files not moved yet are still in the old folder")
+                stopped = True
+                break
             item = pathlib.Path(root) / name
             if item.is_symlink():
                 continue
@@ -281,8 +286,11 @@ def merge_folders(source: str, destination: str, dry_run: bool = True) -> dict:
                 continue
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(item), str(target))
+                safe_move(str(item), str(target))
                 ops.append(op)
+                work.item_done()
+            except work.Cancelled:
+                continue            # the next look at stopping() ends it
             except Exception as exc:
                 errors.append(f"{item}: {exc}")
 
@@ -416,11 +424,14 @@ def get_drive_placement_advice() -> dict:
     - Move large media files from SSD → HDD
     - Consider pinning frequently-used data to SSD
     """
-    drives: list[dict] = []
+    found: list[dict] = []
     for part in psutil.disk_partitions(all=False):
+        work.check()
+        if not drives.answers(drives.volume_of(part.mountpoint)):
+            continue
         try:
             usage = psutil.disk_usage(part.mountpoint)
-            drives.append({
+            found.append({
                 "path": part.mountpoint,
                 "device": part.device,
                 "fstype": part.fstype,
@@ -433,8 +444,8 @@ def get_drive_placement_advice() -> dict:
         except OSError:
             pass
 
-    ssds = [d for d in drives if d["drive_type"] == "SSD"]
-    hdds = [d for d in drives if d["drive_type"] == "HDD"]
+    ssds = [d for d in found if d["drive_type"] == "SSD"]
+    hdds = [d for d in found if d["drive_type"] == "HDD"]
     recommendations: list[dict] = []
 
     _LARGE_MEDIA_EXTS = {
@@ -446,7 +457,7 @@ def get_drive_placement_advice() -> dict:
         large_on_ssd: list[dict] = []
         for ssd in ssds:
             try:
-                for entry in pathlib.Path(ssd["path"]).rglob("*"):
+                for entry in work.everything_under(ssd["path"]):
                     if not entry.is_file():
                         continue
                     if entry.suffix.lower() not in _LARGE_MEDIA_EXTS:
@@ -511,7 +522,7 @@ def get_drive_placement_advice() -> dict:
             "potential_savings": 0,
         })
 
-    return {"drives": drives, "recommendations": recommendations}
+    return {"drives": found, "recommendations": recommendations}
 
 
 # ---------------------------------------------------------------------------
@@ -544,7 +555,7 @@ def find_scattered_files(root_paths: list[str], limit: int = 200) -> list[dict]:
         if not root.exists():
             continue
         try:
-            for entry in root.rglob("*"):
+            for entry in work.everything_under(root):
                 if not entry.is_file():
                     continue
                 if entry.suffix.lower() not in _SCATTER_MEDIA_EXTS:

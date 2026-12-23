@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sortEntries, nextSort, clickSelect, arrowSelect, historyPush, historyGo, newTab, tabTitle,
-  parentOf, driveOf, dropMode, canDrop, transferTitle, percent, timeLeft, conflictQuestion,
+  parentOf, driveOf, dropMode, canDrop, transferTitle, percent, timeLeft, conflictQuestion, pathCrumbs,
   wantsThumbnail, RECYCLE_BIN, selectedInOrder, visibleLines, linePieces, scrollForLine,
 } from './explorerUtils.mjs';
 
@@ -43,6 +43,13 @@ test('back and forward history', () => {
   t = historyPush(t, 'D:\\');
   assert.deepEqual(t.history, ['C:\\', 'C:\\Users', 'D:\\']);
   assert.equal(historyGo(t, 1), t);
+});
+
+test('the address bar of a folder that has not answered', () => {
+  assert.deepEqual(pathCrumbs('Z:\\a\\b').map((c) => c.path), ['Z:\\', 'Z:\\a', 'Z:\\a\\b']);
+  assert.deepEqual(pathCrumbs('Z:\\').map((c) => c.name), ['Z:\\']);
+  assert.deepEqual(pathCrumbs('\\\\nas\\films\\old').map((c) => c.path), ['\\\\nas\\films\\', '\\\\nas\\films\\old']);
+  assert.deepEqual(pathCrumbs('recycle'), []);
 });
 
 test('titles and parents', () => {

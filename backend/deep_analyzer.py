@@ -15,6 +15,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional
 
+import work
 from safety import is_protected_tree
 
 
@@ -59,7 +60,7 @@ def get_largest_files(root_paths: list[str], limit: int = 100) -> list[dict]:
         if not root.exists():
             continue
         try:
-            for entry in root.rglob("*"):
+            for entry in work.everything_under(root):
                 if not entry.is_file():
                     continue
                 if is_protected_tree(str(entry), resolve=False):
@@ -105,7 +106,7 @@ def get_extension_stats(root_paths: list[str]) -> list[dict]:
         if not root.exists():
             continue
         try:
-            for entry in root.rglob("*"):
+            for entry in work.everything_under(root):
                 if not entry.is_file():
                     continue
                 if is_protected_tree(str(entry), resolve=False):
@@ -149,7 +150,7 @@ def get_age_distribution(root_paths: list[str]) -> list[dict]:
         if not root.exists():
             continue
         try:
-            for entry in root.rglob("*"):
+            for entry in work.everything_under(root):
                 if not entry.is_file():
                     continue
                 if is_protected_tree(str(entry), resolve=False):
@@ -206,7 +207,7 @@ def find_orphaned_files(root_paths: list[str], limit: int = 200) -> list[dict]:
         if not root.exists():
             continue
         try:
-            for entry in root.rglob("*"):
+            for entry in work.everything_under(root):
                 if not entry.is_file():
                     continue
                 if is_protected_tree(str(entry), resolve=False):
@@ -270,6 +271,7 @@ def get_folder_tree(root_path: str, depth: int = 3) -> dict:
         return {"name": root_path, "path": root_path, "size": 0}
 
     def _build(p: pathlib.Path, rem: int) -> dict:
+        work.check(str(p))
         node: dict = {"name": p.name or str(p), "path": str(p)}
 
         if not p.is_dir() or rem == 0:
