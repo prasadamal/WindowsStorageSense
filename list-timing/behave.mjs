@@ -32,7 +32,9 @@ await p.until(() => window.T && T.rows().length > 3);
 const clickOn = async (name, mod = 0) => { const at = await p.run((n) => T.at(n), name); if (!at) throw new Error(`not on the page: ${name}`); await p.click(at[0], at[1], mod); await p.run(() => T.frame()); };
 const shot = async (name) => { const r = await p.send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(`${out}/${which}-${name}.png`, Buffer.from(r.result.data, 'base64')); };
 const button = (title) => p.run((t) => { const b = [...document.querySelectorAll('button')].find((x) => (x.title || x.getAttribute('aria-label') || '').startsWith(t)); b.click(); return T.frame(); }, title);
-const openFrom = async (name) => { await clickOn(name); await p.key('Enter'); await p.until((n) => T.rows().some((r) => r.dataset.path.includes(`/${n}/`)), name); await sleep(150); };
+const openFrom = async (name) => {
+  await p.key('l', 2); await p.until(() => document.activeElement.getAttribute('aria-label') === 'Folder path');
+  await p.run(() => document.activeElement.select()); await p.send('Input.insertText', { text: `${root}/${name}` }); await p.key('Enter'); await p.until((n) => T.rows().some((r) => r.dataset.path.includes(`/${n}/`)), name); await sleep(150); };
 const up = async (n) => { await p.key('Backspace'); await p.until((m) => T.rows().some((r) => T.name(r) === m), n); await sleep(150); };
 
 // -- the look, for comparing with the old version pixel by pixel

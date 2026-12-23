@@ -73,7 +73,7 @@ jobs:
           import os
           from PIL import Image
           root='/tmp/t'; e=['jpg','pdf','txt','docx','png','mp4']
-          for i in range(1,1000): os.makedirs(f'{root}/album {i}')
+          for i in range(1,1000): os.makedirs(f'{root}/{"album" if i<300 else "zebra"} {i}')
           for d,n in (('big',100000),('small',30)):
               os.makedirs(f'{root}/{d}')
               for i in range(1,6 if d=='big' else 3): os.makedirs(f'{root}/{d}/Folder {i}')
