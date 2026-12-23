@@ -384,12 +384,12 @@ def test_a_pulled_disk_ends_the_copy_with_one_message(fake_windows, db, monkeypa
 
 def test_only_adukkus_own_half_copies_are_removed(fake_windows, db):
     mine = write(fake_windows.documents / "thesis.docx")
-    assert unfinished._remove_part(str(mine)) and mine.exists()
+    assert unfinished.remove_part(str(mine)) and mine.exists()
 
 
 # -- so it stays this way -----------------------------------------------------------
 
-ON_THE_LOOP = {"/health", "/work", "/work/{work_id}", "/work/{work_id}/stop", "/work/cut-off/{key}/dismiss",
+ON_THE_LOOP = {"/health", "/work", "/work/{work_id}", "/work/{work_id}/stop", "/work/stop-all", "/work/cut-off/{key}/dismiss",
                "/view/stream"}
 
 

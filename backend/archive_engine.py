@@ -307,7 +307,14 @@ def busy() -> list[str]:
                 for j in _jobs.values() if j.status == "running" and j.kind in ("create", "extract")]
 
 
+def stop_all() -> None:
+    for job in list(_jobs.values()):
+        if job.status == "running":
+            job.cancel()
+
+
 work.background_jobs.append(busy)
+work.background_stops.append(stop_all)
 
 
 def get_job(job_id: str) -> Optional[Job]:

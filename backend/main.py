@@ -65,7 +65,7 @@ from viewer_api import router as viewer_router
 from archive_api import router as archive_router
 import content_search.api as content_search
 from home_api import router as home_router
-from organiser.api import mark_interrupted_runs, router as organiser_router
+from organiser.api import mark_interrupted_runs, repair_interrupted_runs, router as organiser_router
 from papers_backup import router as backup_router
 import unfinished
 import work
@@ -138,12 +138,35 @@ _cache = _Cache()
 # App lifecycle
 # ---------------------------------------------------------------------------
 
+def _recover_interrupted_moves() -> None:
+    """After a crash, power cut or forced quit: repair the journals of
+    Organise runs and Files copies/moves, and remove half-written copies.
+    What was cut off is read now, before anything new can start. Looking at the
+    files themselves has its own threads: the drive may be the one that got stuck."""
+    unfinished.recover()
+    try:
+        runs = mark_interrupted_runs()
+        copies = explorer_ops.left_journals()
+    except Exception:
+        logger.exception("could not read what was interrupted")
+        return
+
+    def check(what: str, repair, left) -> None:
+        try:
+            repair(left)
+        except Exception:
+            logger.exception("could not check %s", what)
+    for what, repair, left in (("interrupted organise runs", repair_interrupted_runs, runs),
+                               ("interrupted copies", explorer_ops.recover_transfers, copies)):
+        if left:
+            threading.Thread(target=check, args=(what, repair, left), name="recover", daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     mark_interrupted_sessions()
-    unfinished.recover()
-    mark_interrupted_runs()
+    _recover_interrupted_moves()
     start_scheduler()
     content_search.startup()
     yield
@@ -723,9 +746,14 @@ def api_downloads(stale_days: int = 90):
 
 
 @app.post("/downloads/organize")
-@work.changes("Sorting your Downloads folder", can_stop=True, safe=MOVES)
-def api_organize_downloads(dry_run: bool = False):
-    return organize_downloads(dry_run=dry_run)
+@work.reads("Looking through your Downloads folder")
+def api_organize_downloads(dry_run: bool = True):
+    # Preview by default; the real run goes through Organise my PC's engine
+    # (journal, progress at /organiser/status, Undo at /organiser/runs/{id}/undo).
+    try:
+        return organize_downloads(dry_run=dry_run)
+    except RuntimeError as exc:          # another organise run is going
+        raise HTTPException(409, str(exc))
 
 
 @app.post("/downloads/delete-stale")

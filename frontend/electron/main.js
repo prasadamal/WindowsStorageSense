@@ -606,8 +606,16 @@ ipcMain.handle('viewer-save-archive', async (event, format) => {
 
 ipcMain.handle('api-url',        ()         => API_URL);
 ipcMain.handle('api-token',      (event)    => (fromAppWindow(event) ? API_TOKEN : null));
-ipcMain.handle('open-file',      (_, p)     => shell.openPath(String(p)));
-ipcMain.handle('show-item',      (_, p)     => shell.showItemInFolder(String(p)));
+// Opening a file with its usual app. Only Adukku's own window may ask, and
+// never for programs or scripts (those would run, not open).
+const RUNNABLE = /\.(exe|com|bat|cmd|msi|msp|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|scr|pif|cpl|hta|reg|lnk|url|jar|appref-ms|msc|scf|inf|application|gadget)$/i;
+ipcMain.handle('open-file', (event, p) => {
+  if (!fromAppWindow(event)) return 'Not allowed';
+  const target = String(p || '');
+  if (!path.isAbsolute(target) || RUNNABLE.test(target)) return 'Adukku does not start programs or scripts';
+  return shell.openPath(target);
+});
+ipcMain.handle('show-item', (event, p) => (fromAppWindow(event) ? shell.showItemInFolder(String(p)) : null));
 ipcMain.handle('open-external',  (_, url)   => {
   if (!isWebUrl(url)) throw new Error('Only http(s) links can be opened');
   return shell.openExternal(url);
@@ -700,29 +708,38 @@ app.whenReady().then(async () => {
 
 /**
  * Quitting ends the backend, and with it a copy or move that is still going.
- * Ask first when there is one. Never waits long for the backend itself.
+ * Ask first when there is one, then let it stop after the file it is at.
+ * Never waits long: not for the backend, and not for a drive that is stuck.
  */
 let quitAgreed = false;
 let quitAsking = false;
+async function busyWork() {
+  const now = pythonProcess ? await askBackend('/work', { limit: 1500 }) : null;
+  return [...(now?.changing || []).map((w) => w.label), ...(now?.jobs || [])];
+}
+async function stopWork(seconds = 30) {
+  await askBackend('/work/stop-all', { body: {}, limit: 3000 });
+  for (let i = 0; i < seconds * 2 && (await busyWork()).length; i += 1) await new Promise((r) => setTimeout(r, 500));
+}
 async function mayQuit() {
   if (quitAgreed) return true;
   if (quitAsking) return false;
   quitAsking = true;
   try {
-    const now = pythonProcess ? await askBackend('/work', { limit: 1500 }) : null;
-    const going = [...(now?.changing || []).map((w) => w.label), ...(now?.jobs || [])];
+    const going = await busyWork();
     if (going.length) {
       const { response } = await dialog.showMessageBox({
         type: 'question',
         title: 'Adukku',
         message: 'Adukku is still busy with your files.',
-        detail: `${[...new Set(going)].slice(0, 5).join('\n')}\n\nIf you quit now, what is finished stays and the rest is not done.`,
-        buttons: ['Keep going', 'Quit anyway'],
+        detail: `${[...new Set(going)].slice(0, 5).join('\n')}\n\nIf you quit, Adukku first stops after the file it is at. What is finished stays and the rest is not done.`,
+        buttons: ['Keep going', 'Stop and quit'],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
       });
       if (response === 0) return false;
+      await stopWork();
     }
     quitAgreed = true;
     return true;

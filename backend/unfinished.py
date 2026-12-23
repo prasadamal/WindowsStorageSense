@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import threading
 import time
 import uuid
@@ -22,6 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 import database
+import fs_safe
 
 log = logging.getLogger("storageSense.unfinished")
 
@@ -103,18 +103,18 @@ def _read(path: Path) -> Optional[dict]:
     return out if out.get("label") else None
 
 
-def _remove_part(path: str) -> bool:
+def remove_part(path: str) -> bool:
     """Remove one half-written copy. True when none is left."""
     if not path.endswith(PART_ENDINGS) or not os.path.isabs(path):
         return True
     try:
-        if os.path.islink(path) or os.path.isfile(path):
-            os.remove(path)
+        if fs_safe.is_link(path) or os.path.isfile(path):
+            fs_safe.remove_file(path)
         elif os.path.isdir(path):
-            shutil.rmtree(path)
+            fs_safe.remove_verified_tree(path)
     except OSError:
-        return False
-    return True
+        pass
+    return not os.path.lexists(path)        # the journals clean up as well, so it may have gone meanwhile
 
 
 def _describe(info: dict) -> str:
@@ -152,7 +152,7 @@ def recover() -> None:
 
 
 def _clear_parts(key: str, parts: list[str]) -> None:
-    left = [p for p in dict.fromkeys(parts) if not _remove_part(p)]
+    left = [p for p in dict.fromkeys(parts) if not remove_part(p)]
     with _lock:
         if key in _found and left:
             _found[key]["leftover"] = left[0]

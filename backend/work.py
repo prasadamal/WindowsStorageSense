@@ -656,6 +656,8 @@ router = APIRouter(prefix="/work")
 
 # Longer jobs that keep their own progress say here whether they are changing files.
 background_jobs: list[Callable[[], list[str]]] = []
+# ...and how to stop them after the file they are at.
+background_stops: list[Callable[[], None]] = []
 
 
 @router.get("")
@@ -694,6 +696,18 @@ async def stop(work_id: str):
     if not w.can_stop:
         raise HTTPException(409, "This cannot be stopped part-way")
     w.stop()
+    return {"stopping": True}
+
+
+@router.post("/stop-all")
+async def stop_all():
+    """Before quitting: everything that changes files ends after the file it is at."""
+    with _registry_lock:
+        going = [w for w in _registry.values() if w.changes and w.can_stop and not w.over.is_set()]
+    for w in going:
+        w.stop()
+    for stop_job in background_stops:
+        stop_job()
     return {"stopping": True}
 
 

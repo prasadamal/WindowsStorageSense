@@ -40,6 +40,7 @@ def busy() -> list[str]:
 
 
 work.background_jobs.append(busy)
+work.background_stops.append(lambda: _runner.cancel() if _runner is not None else None)
 
 
 def _games() -> list[dict]:
@@ -55,12 +56,16 @@ def _answering_drives() -> list[dict]:
     return [d for d in list_drives() if not d.get("not_answering")]
 
 
-def mark_interrupted_runs() -> None:
+def mark_interrupted_runs() -> list[int]:
     conn = database.get_connection()
     try:
-        executor.mark_interrupted(conn)
+        return executor.mark_interrupted(conn)
     finally:
         conn.close()
+
+
+def repair_interrupted_runs(run_ids: list[int]) -> None:
+    executor.repair(database.get_connection, run_ids)
 
 
 def _drives(roles: dict) -> list[dict]:
