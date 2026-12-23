@@ -27,6 +27,8 @@ from typing import Optional
 import private_area
 import safety
 import trash
+import unfinished
+import work
 
 log = logging.getLogger("storageSense.organiser")
 PART = ".wss-part"
@@ -50,8 +52,30 @@ def file_hash(path: str) -> str:
     h = hashlib.blake2b(digest_size=20)
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
+            _go_on()
             h.update(block)
     return h.hexdigest()
+
+
+def _go_on() -> None:
+    """Between two blocks of a copy: the original is still there, so stopping is safe."""
+    if work.stopping():
+        raise work.Cancelled("stopped")
+
+
+def _copy(src: str, dst: str) -> str:
+    """shutil.copy2 that can be stopped in the middle of a big file."""
+    if os.path.islink(src):
+        return shutil.copy2(src, dst, follow_symlinks=False)
+    with open(src, "rb") as fin, open(dst, "wb") as fout:
+        while True:
+            _go_on()
+            block = fin.read(4 << 20)
+            if not block:
+                break
+            fout.write(block)
+    shutil.copystat(src, dst)
+    return dst
 
 
 def _same_volume(src: str, dst_dir: str) -> bool:
@@ -80,8 +104,9 @@ def move_file(src: str, dst: str) -> str:
         os.rename(src, dst)
         return "moved"
     tmp = dst + PART
+    work.part(tmp)
     try:
-        shutil.copy2(src, tmp)
+        _copy(src, tmp)
         if os.path.getsize(src) != os.path.getsize(tmp) or file_hash(src) != file_hash(tmp):
             raise MoveError("the copy did not match the original")
         os.rename(tmp, dst)
@@ -105,8 +130,9 @@ def move_tree(src: str, dst: str) -> str:
         os.rename(src, dst)
         return "moved"
     tmp = dst + PART
+    work.part(tmp)
     try:
-        shutil.copytree(src, tmp, symlinks=True, copy_function=shutil.copy2)
+        shutil.copytree(src, tmp, symlinks=True, copy_function=_copy)
         for dirpath, _dirs, names in os.walk(src):
             rel = os.path.relpath(dirpath, src)
             for n in names:
@@ -156,6 +182,14 @@ def _remove_emptied(parents: set[str], roots: set[str], run_id: int, conn) -> in
     return removed
 
 
+def mark_interrupted(conn) -> None:
+    """Runs still marked running when Adukku starts were cut off. The files they
+    finished can be undone like those of any other run."""
+    ensure_tables(conn)
+    conn.execute("UPDATE organiser_runs SET status='interrupted', finished=? WHERE status='running'", (time.time(),))
+    conn.commit()
+
+
 class Runner:
     """One run at a time, in a background thread, with progress and cancel."""
 
@@ -164,6 +198,18 @@ class Runner:
         self._thread: Optional[threading.Thread] = None
         self._cancel = threading.Event()
         self.state = {"state": "idle"}
+
+    def run_of(self, kind: str, ops: list[dict]) -> work.Work:
+        """What this run is, for copies that look whether to stop and for the note
+        that is left if Adukku is closed half-way."""
+        label = {"undo": "Putting organised files back"}.get(kind, "Organising your files")
+        w = work.Work(label, changes=True)
+        w.stop_asked = self._cancel
+        w.total = len(ops)
+        w.note = unfinished.Note(label, total=len(ops), safe=(
+            "Files that were not moved yet are in their old place, and an original only goes once its copy "
+            "is complete. You can undo the finished part in Organise my PC."))
+        return w
 
     @property
     def running(self) -> bool:
@@ -191,8 +237,15 @@ class Runner:
                       "bytes_done": 0, "bytes_total": sum(o["size"] for o in ops), "moved": 0, "recycled": 0,
                       "skipped": 0, "failed": 0, "kept_both": 0, "current": None, "errors": []}
         target = self._apply if kind == "apply" else self._undo
-        self._thread = threading.Thread(target=target, args=(run_id, ops, remove_empty), daemon=True,
-                                        name="organiser-" + kind)
+
+        def run():
+            w = self.run_of(kind, ops)
+            try:
+                with work.doing(w):
+                    target(run_id, ops, remove_empty)
+            finally:
+                w.note.close()
+        self._thread = threading.Thread(target=run, daemon=True, name="organiser-" + kind)
         self._thread.start()
         return run_id
 
@@ -215,7 +268,7 @@ class Runner:
     def _apply(self, run_id: int, ops: list[dict], remove_empty: bool) -> None:
         conn = self.connect()
         parents, roots = set(), set()
-        unfinished = set()    # source folders that still hold something (for "relocate")
+        still_full = set()    # source folders that still hold something (for "relocate")
         try:
             for seq, op in enumerate(ops):
                 if self._cancel.is_set():
@@ -226,7 +279,7 @@ class Runner:
                     if op["action"] == "relocate":
                         from . import known_folders
                         name = (op.get("source_root") or "").split(":", 1)[-1]
-                        if op["src"] in unfinished:
+                        if op["src"] in still_full:
                             self.state["skipped"] += 1
                             self._mark(conn, run_id, seq, "skipped",
                                        "some items are still in the old folder (in use?); the location was not changed")
@@ -239,10 +292,11 @@ class Runner:
                             self._mark(conn, run_id, seq, "done")
                     elif not _unchanged(op):
                         self.state["skipped"] += 1
-                        unfinished.add(op.get("source_root"))
+                        still_full.add(op.get("source_root"))
                         self._mark(conn, run_id, seq, "skipped", "changed or gone since the preview")
                     elif op["action"] == "recycle":
-                        res = trash.trash_paths([op["src"]])
+                        with work.doing(None):      # counted here, not in there
+                            res = trash.trash_paths([op["src"]])
                         if res["count"]:
                             self.state["recycled"] += 1
                             self._mark(conn, run_id, seq, "done")
@@ -263,14 +317,18 @@ class Runner:
                             self._mark(conn, run_id, seq, "done")
                         else:
                             self.state["kept_both"] += 1
-                            unfinished.add(op.get("source_root"))
+                            still_full.add(op.get("source_root"))
                             self._mark(conn, run_id, seq, "copied", "copied; the original is in use and was kept")
+                except work.Cancelled:    # in the middle of a copy: the copy is gone, the original stayed
+                    self.state["state"] = "cancelled"
+                    break
                 except Exception as exc:  # one file never stops the run
-                    unfinished.add(op.get("source_root"))
+                    still_full.add(op.get("source_root"))
                     self._fail(f"{os.path.basename(op['src'])}: {exc}")
                     self._mark(conn, run_id, seq, "failed", str(exc)[:300])
                 self.state["done"] = seq + 1
                 self.state["bytes_done"] += op["size"]
+                work.item_done()
             if remove_empty and parents:
                 self.state["emptied_folders_removed"] = _remove_emptied(parents, roots, run_id, conn)
             for op in ops:
@@ -311,6 +369,10 @@ class Runner:
                     (move_tree if op.get("unit") else move_file)(op["dst"], op["src"])
                     self.state["moved"] += 1
                     self._mark(conn, run_id, op["seq"], "undone")
+                    work.item_done()
+                except work.Cancelled:
+                    self.state["state"] = "cancelled"
+                    break
                 except Exception as exc:
                     self._fail(f"{os.path.basename(op['src'])}: {exc}")
                 self.state["done"] = i + 1

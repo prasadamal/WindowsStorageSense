@@ -18,6 +18,7 @@ import os
 import threading
 from typing import Optional
 
+import work
 from database import get_connection
 from safety import enforce_extended_path
 from trash import trash_paths
@@ -42,6 +43,7 @@ def _full_hash(path: str) -> Optional[str]:
         h = hashlib.md5()
         with open(enforce_extended_path(path), "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
+                work.check()
                 h.update(chunk)
         return h.hexdigest()
     except OSError:
@@ -123,11 +125,13 @@ def find_duplicates(session_id: int) -> list[dict]:
                 for row in candidates:
                     fh = _full_hash(row["path"])
                     if fh:
-                        conn.execute(
-                            "UPDATE files SET partial_hash=?, full_hash=? WHERE id=?",
-                            (partial_h, fh, row["id"]),
-                        )
                         full_buckets.setdefault(fh, []).append(row)
+                # Written only after all the reading: writing locks the database, and
+                # reading a few big films first would keep the rest of the app out.
+                conn.executemany(
+                    "UPDATE files SET partial_hash=?, full_hash=? WHERE id=?",
+                    [(partial_h, fh, row["id"]) for fh, rows in full_buckets.items() for row in rows],
+                )
                 conn.commit()
 
                 for full_h, dupes in full_buckets.items():
@@ -256,6 +260,9 @@ def delete_duplicates(group_id: int, paths: list[str], dry_run: bool = False) ->
 
     verified = []
     for p in to_check:
+        if work.stopping():             # nothing has been removed yet
+            return {"dry_run": dry_run, "deleted": 0, "paths": [], "bytes": 0,
+                    "skipped": skipped + [work.left_message(len(to_check))], "errors": [], "kept": verified_keeper}
         if _matches(p, member_paths[p]["size_bytes"], full_hash):
             verified.append(p)
         else:

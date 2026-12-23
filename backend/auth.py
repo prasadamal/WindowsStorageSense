@@ -26,6 +26,8 @@ from urllib.parse import urlencode
 from starlette.datastructures import Headers, QueryParams
 from starlette.responses import JSONResponse
 
+import work
+
 TOKEN_HEADER = "X-WSS-Token"
 API_TOKEN = os.environ.get("WSS_API_TOKEN") or ""
 if not API_TOKEN:
@@ -78,7 +80,9 @@ class TokenAuthMiddleware:
         if scope["type"] != "http" or scope["method"] == "OPTIONS" \
                 or scope["path"] in UNAUTHENTICATED_PATHS:
             return await self.app(scope, receive, send)
-        if token_ok(Headers(scope=scope)):
+        headers = Headers(scope=scope)
+        if token_ok(headers):
+            work.patient.set(headers.get(work.PATIENT_HEADER) == "1")
             return await self.app(scope, receive, send)
         if scope["method"] in ("GET", "HEAD") and scope["path"].startswith(SIGNED_PREFIX) \
                 and signature_ok(QueryParams(scope.get("query_string", b""))):

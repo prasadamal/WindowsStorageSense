@@ -6,9 +6,10 @@ Supports preview (dry-run) and live organization with collision handling.
 """
 
 import os
-import shutil
 import pathlib
 
+import work
+from file_explorer import safe_move
 from safety import (
     check_destination,
     check_modifiable,
@@ -105,6 +106,7 @@ def _scan_for_media(
         stack = [scan_path]
         while stack:
             current = stack.pop()
+            work.check(current)
             if in_library(current):
                 continue
             try:
@@ -191,6 +193,8 @@ def organize_media(
     """
     found = _scan_for_media(scan_paths, categories)
     results: dict = {}
+    if not dry_run:
+        work.expect(sum(len(files) for files in found.values()))
 
     for cat, files in found.items():
         dest_dir = LIBRARY_PATHS[cat]
@@ -207,7 +211,11 @@ def organize_media(
         skipped: list[str] = []
         errors: list[str] = []
 
-        for src in files:
+        for i, src in enumerate(files):
+            work.check()
+            if not dry_run and work.stopping():
+                errors.append(work.left_message(len(files) - i))
+                break
             dest = _unique_dest(dest_dir, src.name)
 
             # If an identical file already exists at the default location, skip
@@ -224,8 +232,9 @@ def organize_media(
                 moved.append(op)
             else:
                 try:
-                    shutil.move(str(src), str(dest))
+                    safe_move(str(src), str(dest))
                     moved.append(op)
+                    work.item_done()
                 except Exception as exc:
                     errors.append(f"{src}: {exc}")
 
@@ -250,7 +259,7 @@ def get_library_stats() -> dict:
         count = 0
         size = 0
         exts = MEDIA_EXTENSIONS[cat]
-        for root, _, files in os.walk(lib_path):
+        for root, _, files in work.walk(lib_path):
             for f in files:
                 if pathlib.Path(f).suffix.lower() in exts:
                     count += 1

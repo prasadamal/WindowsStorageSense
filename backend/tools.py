@@ -84,5 +84,27 @@ def no_window_flags() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0
 
 
+_job = None
+
+
+def end_with_app(proc: subprocess.Popen) -> None:
+    """Windows ends *proc* when Adukku's background process ends, however that
+    happens. Without this a crash leaves 7-Zip writing with nobody watching."""
+    global _job
+    if not IS_WINDOWS:
+        return
+    try:
+        import win32job
+        if _job is None:
+            _job = win32job.CreateJobObject(None, "")
+            kind = win32job.JobObjectExtendedLimitInformation
+            info = win32job.QueryInformationJobObject(_job, kind)
+            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            win32job.SetInformationJobObject(_job, kind, info)
+        win32job.AssignProcessToJobObject(_job, int(proc._handle))
+    except Exception:       # still works, only without the safety net
+        pass
+
+
 def tool_status() -> dict:
     return {name: find_tool(name) for name in ("ffmpeg", "ffprobe", "7z")}

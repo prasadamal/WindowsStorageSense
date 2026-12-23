@@ -24,6 +24,7 @@ import os
 from typing import Callable, Optional
 
 import safety
+import work
 
 # Known folder IDs (KNOWNFOLDERID)
 FOLDER_IDS = {
@@ -152,7 +153,7 @@ def plan(folders: list[dict]) -> dict:
             size = st.st_size
             if is_dir:
                 size = 0
-                for dp, dirs, files in os.walk(e.path):
+                for dp, dirs, files in work.walk(e.path):
                     dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(dp, d))]
                     for fn in files:
                         try:

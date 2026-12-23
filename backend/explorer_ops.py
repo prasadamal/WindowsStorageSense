@@ -26,6 +26,9 @@ from typing import Optional
 
 from safety import check_destination, check_modifiable, normalize, validate_file_name
 from trash import trash_paths
+import drives
+import unfinished
+import work
 
 PART = ".adukku-part"
 CHUNK = 4 << 20
@@ -67,10 +70,24 @@ def same_volume(src: str, dst_dir: str) -> bool:
         return False
 
 
+def _alive() -> None:
+    """Called often by everything a transfer does: notes that it is moving, and
+    ends it when Cancel was pressed. Also works inside other requests."""
+    job = getattr(_transfer, "job", None)
+    if job is not None:
+        job._checkpoint()
+    else:
+        work.check()
+
+
+_transfer = threading.local()
+
+
 def _hash(path: str) -> str:
     h = hashlib.blake2b(digest_size=20)
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(CHUNK), b""):
+            _alive()
             h.update(block)
     return h.hexdigest()
 
@@ -87,6 +104,7 @@ def is_link(path: str) -> bool:
 def walk(top: str):
     """os.walk that never steps into links or junctions."""
     for dirpath, dirs, names in os.walk(top):
+        _alive()
         dirs[:] = [d for d in dirs if not is_link(os.path.join(dirpath, d))]
         yield dirpath, dirs, names
 
@@ -226,6 +244,7 @@ def undo_last(restore_from_bin=None) -> dict:
 def _verified_move(src: str, dst: str) -> None:
     """Used by undo for cross-drive moves back."""
     tmp = dst + PART
+    work.part(tmp)
     if os.path.isdir(src):
         shutil.copytree(src, tmp, symlinks=True)
         for dirpath, _d, names in walk(src):
@@ -263,7 +282,7 @@ class TransferJob:
     paths: list
     destination: str
     conflict: str
-    state: str = "preparing"  # preparing, running, paused, done, cancelled, failed
+    state: str = "preparing"  # preparing, running, paused, cancelling, done, cancelled, failed
     total_bytes: int = 0
     done_bytes: int = 0
     total_files: int = 0
@@ -278,11 +297,27 @@ class TransferJob:
     moves: list = field(default_factory=list)
     _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
     _run: threading.Event = field(default_factory=threading.Event, repr=False)
+    _beat: float = field(default_factory=time.monotonic, repr=False)
+    _thread: Optional[int] = field(default=None, repr=False)
+    _copying: bool = field(default=False, repr=False)
+    _note: Optional[unfinished.Note] = field(default=None, repr=False)
+
+    @property
+    def volumes(self) -> tuple:
+        return tuple(sorted({drives.volume_of(p) for p in [*self.paths[:200], self.destination] if os.path.isabs(p)}))
+
+    def silent_drives(self) -> list:
+        """The drives this is waiting for that say nothing."""
+        if self.finished or self.state == "paused" or time.monotonic() - self._beat < 2:
+            return []
+        return drives.not_answering(self.volumes)
 
     def public(self) -> dict:
         elapsed = max(0.001, (self.finished or time.time()) - self.started)
         speed = self.done_bytes / elapsed
-        left = (self.total_bytes - self.done_bytes) / speed if speed > 0 and self.state == "running" else None
+        silent = self.silent_drives()
+        left = (self.total_bytes - self.done_bytes) / speed if speed > 0 and self.state == "running" and not silent \
+            else None
         return {
             "id": self.id, "mode": self.mode, "destination": self.destination, "state": self.state,
             "total_bytes": self.total_bytes, "done_bytes": self.done_bytes,
@@ -291,11 +326,12 @@ class TransferJob:
             "bytes_per_second": round(speed), "seconds_left": round(left) if left is not None else None,
             "errors": self.errors[-50:], "skipped": self.skipped[-50:], "replaced": self.replaced[-50:],
             "error_count": len(self.errors), "skipped_count": len(self.skipped),
-            "started": self.started, "finished": self.finished,
+            "started": self.started, "finished": self.finished, "silent_drives": silent,
         }
 
     # -- control ---------------------------------------------------------
     def _checkpoint(self) -> None:
+        self._beat = time.monotonic()
         if self._cancel.is_set():
             raise Cancelled()
         if not self._run.is_set():
@@ -309,6 +345,9 @@ class TransferJob:
     def _copy_file(self, src: str, dst: str) -> None:
         tmp = dst + PART
         self.current = os.path.basename(src)
+        if self._note is not None:
+            self._note.part(tmp)
+        self._copying = True
         try:
             with open(src, "rb") as fin, open(tmp, "wb") as fout:
                 while True:
@@ -319,15 +358,19 @@ class TransferJob:
                     fout.write(block)
                     self.done_bytes += len(block)
             shutil.copystat(src, tmp)
+            self._copying = False
+            self._checkpoint()
             if os.path.lexists(dst):
                 raise OSError("an item with that name appeared in the destination")
             os.rename(tmp, dst)
-        except BaseException:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+        except BaseException as exc:
+            self._copying = False
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            if self._cancel.is_set() and isinstance(exc, OSError):
+                raise Cancelled() from exc      # Cancel pulled it out of a read that was stuck
             raise
         self.done_files += 1
 
@@ -380,6 +423,15 @@ class TransferJob:
     # -- the job ---------------------------------------------------------
     def run(self) -> None:
         self._run.set()
+        self._thread = threading.get_native_id()
+        _transfer.job = self
+        n = len(self.paths)
+        verb = "copying" if self.mode == "copy" else "moving"
+        self._note = unfinished.Note(
+            f"{verb} {n} item{'s' if n != 1 else ''} to {self.destination}", total=n,
+            safe=("The originals were not touched." if self.mode == "copy" else
+                  "An original is removed only after its copy is complete, so what was not finished is still in "
+                  "its old place."))
         try:
             plan = plan_transfer(self.paths, self.destination, self.mode)
             self.errors += plan["problems"]
@@ -391,6 +443,7 @@ class TransferJob:
                 self._checkpoint()
                 try:
                     self._one(item, sizes[item["src"]])
+                    self._note.item()
                 except Cancelled:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -403,7 +456,10 @@ class TransferJob:
             self.state = "failed"
         finally:
             self.current = ""
+            self._thread = None
             self.finished = time.time()
+            _transfer.job = None
+            self._note.close()
             self._record()
 
     def _one(self, item: dict, size: tuple[int, int]) -> None:
@@ -523,6 +579,25 @@ def start_transfer(paths: list[str], destination: str, mode: str, conflict: str 
     return job.public()
 
 
+def _pull_out(job: TransferJob) -> None:
+    """A copy that is stuck in one read or write cannot look at Cancel. Only the
+    half copy under its temporary name is affected; the original is only read."""
+    for _ in range(40):
+        time.sleep(0.5)
+        if job.finished:
+            return
+        if job._copying and time.monotonic() - job._beat > 1.5:
+            drives.cancel_io(job._thread)
+
+
+def busy() -> list[str]:
+    return [("Copying" if j.mode == "copy" else "Moving") + f" files to {j.destination}"
+            for j in list(_jobs.values()) if not j.finished]
+
+
+work.background_jobs.append(busy)
+
+
 def get_job(job_id: int) -> Optional[TransferJob]:
     return _jobs.get(job_id)
 
@@ -542,6 +617,9 @@ def control(job_id: int, action: str) -> dict:
     elif action == "cancel":
         job._cancel.set()
         job._run.set()
+        if not job.finished:
+            job.state = "cancelling"
+            threading.Thread(target=_pull_out, args=(job,), name="cancel-transfer", daemon=True).start()
     else:
         raise ValueError(action)
     return job.public()
