@@ -26,8 +26,9 @@ function Until($what, [scriptblock]$ok, $s = 120) { for ($i = 0; $i -lt $s * 5; 
 $p = Start-Process $app -PassThru
 Until 'the window' { $script:win = [W.U]::FindWindowW('FileListSpeedTest', 'File list speed test'); $win -ne 0 } 20
 Start-Sleep 1; Write-Host (Text 107); Shot 'app-1-start'
-Press 100; Start-Sleep 2; Write-Host (Text 107)
-Until 'the files' { (Text 107) -like '*are ready*' }
+$t = [Diagnostics.Stopwatch]::StartNew(); Press 100; Start-Sleep 2; Write-Host (Text 107)
+Until 'the files' { (Text 107) -like '*are ready*' } 480
+Write-Host "made in $([int]$t.Elapsed.TotalSeconds) s"
 if ([IO.Directory]::GetFiles($folder).Count -ne 100000) { throw 'wrong number of files' }
 Press 101; Until 'the test' { (Text 107) -like 'Done.*' }
 Start-Sleep 1; Shot 'app-2-results'
@@ -37,7 +38,7 @@ if ($r -like "*$env:USERNAME*") { throw 'results name the user' }
 Press 105; Start-Sleep 1; if ((Get-Clipboard -Raw).Trim() -ne $r.Trim()) { throw 'copy did not match' }
 Press 102; Until 'opening again' { (Text 107) -like '100,000 items*' } 20; Write-Host (Text 107)
 Press 106; Start-Sleep 2; [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-Until 'removing' { (Text 107) -like 'The test files are gone*' }
+Until 'removing' { (Text 107) -like 'The test files are gone*' } 300
 if (Test-Path (Split-Path $folder)) { throw 'the folder is still there' }
 Shot 'app-3-removed'
 [void][W.U]::PostMessageW($win, 16, 0, 0); if (-not $p.WaitForExit(5000)) { throw 'the app did not close' }

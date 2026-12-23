@@ -667,7 +667,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CTLCOLORSTATIC: SetBkColor((HDC)w, RGB(255, 255, 255)); return (LRESULT)GetStockObject(WHITE_BRUSH);
     case WM_TIMER:
         if (g_job) {
-            wchar_t t[160]; swprintf(t, 160, L"%ls %ls of %ls test files...", g_jobIsMake ? L"Making" : L"Removing", Commas(std::min(g_job->done.load(), g_opt.count)).c_str(), Commas(g_opt.count).c_str());
+            wchar_t t[160]; swprintf(t, 160, L"%ls %ls of %ls test files. This can take a few minutes.", g_jobIsMake ? L"Making" : L"Removing", Commas(std::min(g_job->done.load(), g_opt.count)).c_str(), Commas(g_opt.count).c_str());
             SetStatus(t);
         }
         return 0;
