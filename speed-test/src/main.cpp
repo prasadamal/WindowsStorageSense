@@ -289,6 +289,11 @@ HRESULT Draw() {
     return hr;
 }
 
+std::wstring Commas(size_t v) {
+    std::wstring s = std::to_wstring(v);
+    for (int i = (int)s.size() - 3; i > 0; i -= 3) s.insert((size_t)i, L",");
+    return s;
+}
 void SetStatus(const std::wstring& s) { SetWindowTextW(g_status, s.c_str()); }
 void UpdateButtons();
 void ShowResults();
@@ -401,7 +406,7 @@ void StepAfterFrame(double now) {
     if (g_step == Step::Idle) {
         if (g_open.full >= 0 && g_open.rows != (size_t)-1) {           // a plain open
             wchar_t t[200];
-            swprintf(t, 200, L"%zu items. First rows after %.0f ms, full sorted list after %.0f ms.", g_open.rows, g_open.first < 0 ? g_open.full : g_open.first, g_open.full);
+            swprintf(t, 200, L"%ls items. First rows after %.0f ms, full sorted list after %.0f ms.", Commas(g_open.rows).c_str(), g_open.first < 0 ? g_open.full : g_open.first, g_open.full);
             SetStatus(t); UpdateButtons();
             g_open.rows = (size_t)-1;
         }
@@ -458,7 +463,7 @@ std::wstring ResultsText() {
     auto add = [&](auto... a) { swprintf(t, std::size(t), a...); o += t; o += L"\r\n"; };
     if (g_opens.empty()) return L"";
     add(L"FILE LIST SPEED TEST");
-    add(L"%zu files", g_opens[0].rows);
+    add(L"%ls files", Commas(g_opens[0].rows).c_str());
     add(L"");
     add(L"OPENING          first    full");
     add(L"                  rows    list");
@@ -662,7 +667,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CTLCOLORSTATIC: SetBkColor((HDC)w, RGB(255, 255, 255)); return (LRESULT)GetStockObject(WHITE_BRUSH);
     case WM_TIMER:
         if (g_job) {
-            wchar_t t[160]; swprintf(t, 160, L"%ls %d of %d test files...", g_jobIsMake ? L"Making" : L"Removing", std::min(g_job->done.load(), g_opt.count), g_opt.count);
+            wchar_t t[160]; swprintf(t, 160, L"%ls %ls of %ls test files...", g_jobIsMake ? L"Making" : L"Removing", Commas(std::min(g_job->done.load(), g_opt.count)).c_str(), Commas(g_opt.count).c_str());
             SetStatus(t);
         }
         return 0;
@@ -726,7 +731,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_list = CreateWindowExW(0, L"FileListSpeedTestList", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10, g_main, nullptr, inst, nullptr);
     g_results = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY, 0, 0, 0, 0, g_main, (HMENU)IDC_RESULTS, inst, nullptr);
     Fonts();
-    SetWindowPos(g_main, nullptr, 0, 0, Px(1180), Px(760), SWP_NOMOVE | SWP_NOZORDER);
+    MONITORINFO mi{}; mi.cbSize = sizeof mi;                            // centered, and never taller than the screen
+    GetMonitorInfoW(MonitorFromWindow(g_main, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT& wa = mi.rcWork;
+    const int ww = std::min<int>(Px(1180), wa.right - wa.left), wh = std::min<int>(Px(760), wa.bottom - wa.top);
+    SetWindowPos(g_main, nullptr, wa.left + (wa.right - wa.left - ww) / 2, wa.top + (wa.bottom - wa.top - wh) / 2, ww, wh, SWP_NOZORDER);
     Layout();
     if (FAILED(MakeGpu())) { if (g_opt.automatic) return 5; MessageBoxW(g_main, L"Windows graphics could not start, so this test can't run on this PC.", L"File list speed test", MB_ICONERROR); return 1; }
     const bool ready = TestFilesReady(g_place, g_opt.count);
