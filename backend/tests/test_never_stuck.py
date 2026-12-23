@@ -295,10 +295,14 @@ def test_stop_in_the_middle_of_a_big_file_leaves_the_original(fake_windows, monk
     assert list(fake_windows.documents.iterdir()) == []
 
 
+# Python itself cannot start on Windows with the made-up Windows folder of fake_windows.
+REAL = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR")}
+
 CUT_OFF = """
 import os, sys, time
 sys.path.insert(0, {backend!r})
 import explorer_ops as ops
+os.environ.update({fake!r})
 ops.CHUNK = 1024
 ops.same_volume = lambda s, d: False
 real = ops.TransferJob._checkpoint
@@ -317,8 +321,8 @@ def test_a_crash_in_the_middle_of_a_move_is_reported_and_cleaned(client, fake_wi
     b = write(fake_windows.downloads / "b.bin", b"b" * 9000)
     c = write(fake_windows.downloads / "c.bin", b"c" * 10)
     code = CUT_OFF.format(backend=str(Path(main.__file__).parent), paths=[str(a), str(b), str(c)],
-                          dest=str(fake_windows.documents))
-    env = {**os.environ, "APP_DATA_DIR": str(db.DB_PATH.parent)}
+                          dest=str(fake_windows.documents), fake={k: os.environ[k] for k in REAL if k in os.environ})
+    env = {**os.environ, **REAL, "APP_DATA_DIR": str(db.DB_PATH.parent)}
     p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, env=env, text=True)
     assert p.stdout.readline().strip() == "half"
     p.kill()
