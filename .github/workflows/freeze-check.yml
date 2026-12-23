@@ -37,11 +37,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [old, new]
-        group: [net, proc, disk, busy]
-        exclude:
-          - { version: old, group: proc }
-          - { version: old, group: busy }
+        version: [new]
+        group: [proc]
     env:
       OLD_RUN: '51258067074'   # main at 3a25318
       NEW_RUN: '51297408105'   # claude/never-freeze

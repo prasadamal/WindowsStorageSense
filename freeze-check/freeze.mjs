@@ -89,6 +89,7 @@ if (group === 'net') {
   await step('8 clicks on a drive that went dead, then a folder on C', async () => {
     say('the network drive shows its folder while it works', { ms: (await p.run((f) => window.go(f), 'Z:\\d50'), await shows('Z:\\d50', 20000)) });
     await p.run((f) => window.go(f), HOME); await shows(HOME, 10000);
+    note('psutil', py("import psutil;print([x[:3] for x in psutil.disk_partitions(all=False)], [x[:3] for x in psutil.disk_partitions(all=True)])"));
     freeze(true); await sleep(300);
     const health = sample(() => ask('/health', { cap: 120000 }));
     for (let i = 1; i <= 8; i++) { await p.run((f) => window.go(f), `Z:\\d${i}`); await sleep(400); }
@@ -153,7 +154,8 @@ if (group === 'proc') {
     say('the background part hangs', { worksAgainMs: ms === null ? 'not within 128 s' : Date.now() - t, windowSaid: said, newProcess: backendPid() !== old });
   });
   await step('page hangs', async () => {
-    p.run(() => { const t = Date.now(); while (Date.now() - t < 600000); }).catch(() => {}); await sleep(500);
+    // Chromium never calls a page hung while a debugger is attached, so let go of it first.
+    await p.run(() => { setTimeout(() => { const t = Date.now(); while (Date.now() - t < 600000); }, 1500); }); p.close(); await sleep(2500);
     const t = Date.now(); let dialog = '';
     for (let i = 0; i < 12 && !dialog; i++) { ps('click', String(app.pid)); await sleep(3000); dialog = ps('dialog', String(app.pid)); }
     const seen = Date.now() - t; let back = null;
