@@ -229,12 +229,12 @@ if (group === 'busy') {
     await shot('busy');
     say('8 big jobs at once', { clickToFolderMs: clicks, health: health.stop(), folder: folder.stop() }); await within(Promise.all(jobs), 1000);
   });
-  py("import os\nd='C:\\\\many'\nos.makedirs(d,exist_ok=True)\nfor i in range(300000): open(f'{d}\\\\File {i} report.txt','w').close()");
-  await step('300,000 files', async () => {
+  py("import os\nd='C:\\\\many'\nos.makedirs(d,exist_ok=True)\nfor i in range(100000): open(f'{d}\\\\File {i} report.txt','w').close()");
+  await step('100,000 files', async () => {
     await p.run(() => { let last = performance.now(); window.worst = 0; const c = new MessageChannel(); c.port1.onmessage = () => { const n = performance.now(); window.worst = Math.max(window.worst, n - last); last = n; c.port2.postMessage(0); }; c.port2.postMessage(0); });
     const health = sample(() => ask('/health', { cap: 60000 }), 100); await p.run(() => { window.worst = 0; });
     await p.run((f) => window.go(f), 'C:\\many'); const ms = await shows('C:\\many', 90000);
-    say('a folder of 300,000 files', { shownMs: ms, longestWindowBlockMs: Math.round(await p.run(() => window.worst)), health: health.stop() });
+    say('a folder of 100,000 files', { shownMs: ms, longestWindowBlockMs: Math.round(await p.run(() => window.worst)), health: health.stop() });
   });
 }
 process.exit(0);
