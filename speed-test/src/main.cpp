@@ -83,7 +83,7 @@ struct Gpu {
     ComPtr<ID2D1Bitmap1> target;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<IDWriteFactory> dw;
-    ComPtr<IDWriteTextFormat> text, small, right;
+    ComPtr<IDWriteTextFormat> text, minor, right;
     HANDLE wait = nullptr;
     std::wstring adapter;
     bool software = false;
@@ -160,7 +160,7 @@ HRESULT MakeGpu() {
         return S_OK;
     };
     TRY(format(14, DWRITE_TEXT_ALIGNMENT_LEADING, g.text));
-    TRY(format(12, DWRITE_TEXT_ALIGNMENT_LEADING, g.small));
+    TRY(format(12, DWRITE_TEXT_ALIGNMENT_LEADING, g.minor));
     TRY(format(12, DWRITE_TEXT_ALIGNMENT_TRAILING, g.right));
     g.scale = GetDpiForWindow(g_list) / 96.0f;
     g.w = r.right / g.scale; g.h = r.bottom / g.scale;
@@ -227,8 +227,8 @@ Slot& TextFor(int64_t i, const Columns& c) {
     };
     const auto date = DateText(r.modified), type = TypeText(r), size = SizeText(r);
     make(r.name, r.len, g.text.Get(), c.modified - c.name - 12, s.cell[0]);
-    make(date.data(), (UINT32)date.size(), g.small.Get(), c.type - c.modified - 8, s.cell[1]);
-    make(type.data(), (UINT32)type.size(), g.small.Get(), c.size - c.type - 8, s.cell[2]);
+    make(date.data(), (UINT32)date.size(), g.minor.Get(), c.type - c.modified - 8, s.cell[1]);
+    make(type.data(), (UINT32)type.size(), g.minor.Get(), c.size - c.type - 8, s.cell[2]);
     make(size.data(), (UINT32)size.size(), g.right.Get(), c.end - c.size, s.cell[3]);
     s.row = i;
     return s;
@@ -276,8 +276,8 @@ HRESULT Draw() {
     auto head = [&](const wchar_t* t, float l, float r, IDWriteTextFormat* f) {
         x->DrawText(t, (UINT32)wcslen(t), f, D2D1::RectF(l, 0, r, kHeadH), g.brush.Get());
     };
-    head(L"Name", c.name, c.modified, g.small.Get()); head(L"Modified", c.modified, c.type, g.small.Get());
-    head(L"Type", c.type, c.size, g.small.Get()); head(L"Size", c.size, c.end, g.right.Get());
+    head(L"Name", c.name, c.modified, g.minor.Get()); head(L"Modified", c.modified, c.type, g.minor.Get());
+    head(L"Type", c.type, c.size, g.minor.Get()); head(L"Size", c.size, c.end, g.right.Get());
     if (MaxScroll() > 0) {
         double t, h; BarThumb(t, h);
         const float l = g.w - kBarW + 3;
