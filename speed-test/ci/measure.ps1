@@ -35,7 +35,8 @@ function Keep($name, $kind, $how, $data) {
 function Try-Step($what, [scriptblock]$do) { try { & $do } catch { Write-Host "::warning::${what}: $_"; Keep $what 'failed' "$_" $null; Shot "failed-$($rows.Count)" } }
 function Watch($title, $key, $shot = '') {
     $a = @($title, $key, '0.36', '0.45', '0.60', '0.80'); if ($shot) { $a += (Join-Path $env:RUNNER_TEMP "$shot-first.bmp") }
-    (& $watch @a | Out-String) | ConvertFrom-Json
+    $o = & $watch @a | Out-String; if (-not $o.Trim()) { throw "the watcher stopped (exit code $LASTEXITCODE)" }
+    $o | ConvertFrom-Json
 }
 function Name($app, $kind, $s) { if ($s -eq 2) { "$app-$kind" } else { '' } }
 
@@ -69,9 +70,10 @@ $cdp = Join-Path $PSScriptRoot 'adukku.mjs'
 function Cdp($cmd) { $o = node $cdp $cmd 'V:\' $folder; if ($LASTEXITCODE) { throw "adukku $cmd failed" }; $o | ConvertFrom-Json }
 function Adukku($s) {
     Cdp parent | Out-Null; Watch 'Adukku' 'none' | Out-Null
-    Forget; Keep 'adukku' 'cold' 'in-page timing' (Cdp open)
-    Keep 'adukku' 'warm' 'in-page timing' (Cdp open)
-    Keep 'adukku' 'warm' 'in-page timing' (Cdp open)
+    if ($s -le 3) {
+        Forget; Keep 'adukku' 'cold' 'in-page timing' (Cdp open)
+        Keep 'adukku' 'warm' 'in-page timing' (Cdp open)
+    } else { Cdp open | Out-Null }
     if ($s -le 2) { Watch 'Adukku' 'none' | Out-Null; Keep 'adukku' 'scroll' 'in-page timing' (Cdp scroll); if ($s -eq 1) { Keep 'adukku' 'reach the end' 'in-page timing' (Cdp end) } }
     foreach ($kind in 'cold', 'warm') {
         if ($kind -eq 'cold') { Cdp parent | Out-Null; Forget }

@@ -57,7 +57,7 @@ int wmain(int n, wchar_t** a) {
     HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen);
     BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
     void* bits; SelectObject(mem, CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0));
-    std::vector<unsigned> base(w * h), last, cur(w * h);
+    std::vector<unsigned> base(w * h), last(w * h), cur(w * h);
     auto grab = [&](std::vector<unsigned>& v) { BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY); GdiFlush(); memcpy(v.data(), bits, v.size() * 4); };
     auto differ = [&](const std::vector<unsigned>& p, const std::vector<unsigned>& q) {
         int c = 0;
