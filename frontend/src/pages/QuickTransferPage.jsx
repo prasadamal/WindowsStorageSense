@@ -181,6 +181,7 @@ function InternetTab() {
         <div className="text-sm text-slate-400 space-y-1">
           <p className="text-slate-200 font-medium">Internet Transfer via file.io</p>
           <p>Upload a file and get a one-time download link to share with anyone worldwide. No account required. File deleted after first download or expiry.</p>
+          <p className="text-amber-300/90">This is the one feature that sends a file off your PC: it is uploaded to file.io, a service run by another company, and anyone with the link can download it until then. Only the file you pick is sent. For private papers, use Wi-Fi transfer instead.</p>
         </div>
       </div>
 

@@ -1,5 +1,6 @@
 import sys
 import time
+import types
 import xml.etree.ElementTree as ET
 
 import scanner
@@ -37,6 +38,42 @@ def test_prune_keeps_latest_sessions(fake_windows, db):
         "SELECT COUNT(*) FROM files WHERE session_id NOT IN (SELECT id FROM scan_sessions)").fetchone()[0]
     conn.close()
     assert remaining == ids[-2:] and orphan_files == 0
+
+
+def test_prune_keeps_a_scan_that_finishes_meanwhile(db, monkeypatch):
+    """The newest scan was deleted when it finished while an older scan's clean-up was reading."""
+    conn = db.get_connection()
+    conn.executemany("INSERT INTO scan_sessions(status) VALUES(?)", [("complete",), ("complete",), ("running",)])
+    conn.commit()
+    conn.close()
+    real = db.get_connection
+
+    class FinishesAfterFirstRead:
+        def __init__(self):
+            self.conn = real()
+
+        def execute(self, sql, *args):
+            if not sql.startswith("SELECT"):
+                return self.conn.execute(sql, *args)
+            rows = self.conn.execute(sql, *args).fetchall()
+            other = real()
+            other.execute("UPDATE scan_sessions SET status='complete' WHERE id=3")
+            other.commit()
+            other.close()
+            return types.SimpleNamespace(fetchall=lambda: rows)
+
+        def commit(self):
+            self.conn.commit()
+
+        def close(self):
+            self.conn.close()
+
+    monkeypatch.setattr(scanner, "get_connection", FinishesAfterFirstRead)
+    scanner.prune_old_sessions(keep=1)
+    conn = real()
+    left = [r[0] for r in conn.execute("SELECT id FROM scan_sessions ORDER BY id")]
+    conn.close()
+    assert left == [2, 3]
 
 
 def test_interrupted_sessions_are_marked(db):

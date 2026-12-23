@@ -14,17 +14,20 @@ Safety rules enforced:
 import json
 import os
 import stat
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 import psutil
 
+import drives as drive_check
+import work
 from database import get_connection
 from safety import enforce_extended_path, is_protected_tree
 
-_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="scanner")
+_running: dict[int, work.Work] = {}       # session id -> its scan
+_running_lock = threading.Lock()
 
 # Scan sessions to keep. Every full scan stores one row per file, so old
 # sessions are pruned or the database grows by hundreds of MB per scan.
@@ -48,10 +51,35 @@ def _is_link_or_junction(path: str) -> bool:
 # Drive helpers
 # ---------------------------------------------------------------------------
 
+_last_seen: dict[str, dict] = {}         # what each drive said the last time it answered
+_last_partitions: list = []
+
+
+def _partitions() -> list:
+    """The mounted drives. Windows asks each one for its name here, so a stuck one can hold it up."""
+    global _last_partitions
+    found = drive_check.each([None], lambda _: psutil.disk_partitions(all=False))[0]
+    if found is not None:
+        _last_partitions = found
+    return _last_partitions
+
+
 def list_drives() -> list[dict]:
-    """Return info for every mounted drive visible to psutil."""
+    """Return info for every mounted drive visible to psutil.
+
+    A drive that does not answer is listed with ``not_answering`` and what was
+    last known about it, instead of keeping everyone waiting for it."""
+    parts = _partitions()
+    answering = drive_check.each(parts, lambda p: drive_check.answers(drive_check.volume_of(p.mountpoint)),
+                                 wait=drive_check.SLOW_AFTER + 1)
     drives = []
-    for part in psutil.disk_partitions(all=False):
+    for part, ok in zip(parts, answering):
+        if not ok:
+            blank = {"path": part.mountpoint, "device": part.device, "fstype": part.fstype, "total_bytes": 0,
+                     "used_bytes": 0, "free_bytes": 0, "percent_used": 0, "drive_type": "Unknown",
+                     "label": part.mountpoint}
+            drives.append({**blank, **_last_seen.get(part.mountpoint, {}), "not_answering": True})
+            continue
         try:
             usage = psutil.disk_usage(part.mountpoint)
             drives.append(
@@ -67,29 +95,46 @@ def list_drives() -> list[dict]:
                     "label": _get_volume_label(part.mountpoint),
                 }
             )
+            _last_seen[part.mountpoint] = drives[-1]
         except (PermissionError, OSError):
             continue
     return drives
 
 
+_drive_types: dict[str, str] = {}
+_types_asked: Optional[drive_check.Asked] = None
+
+
 def _detect_drive_type(mountpoint: str) -> str:
-    """Detect whether a drive is SSD, HDD, Removable, Network, or Unknown."""
+    """Detect whether a drive is SSD, HDD, Removable, Network, or Unknown.
+
+    Windows' management service (WMI) can take seconds or hang, so it is asked
+    once per drive letter, on its own thread, and waited for only briefly."""
+    global _types_asked
+    letter = mountpoint.rstrip("\\").rstrip("/")
+    if letter not in _drive_types:
+        if _types_asked is None or _types_asked.done:
+            _types_asked = drive_check.Asked(_ask_drive_types)
+        _types_asked.wait(2.0)
+        if _types_asked.done:
+            _drive_types.setdefault(letter, "Unknown")
+    return _drive_types.get(letter, "Unknown")
+
+
+def _ask_drive_types() -> None:
+    import pythoncom  # Windows only
+    import wmi
+    pythoncom.CoInitialize()
     try:
-        import wmi  # Windows only
-        c = wmi.WMI()
-        # Map drive letter to disk index, then check MediaType
-        for disk in c.Win32_DiskDrive():
+        for disk in wmi.WMI().Win32_DiskDrive():
+            media, model = getattr(disk, "MediaType", "") or "", disk.Model or ""
+            kind = "SSD" if "SSD" in media.upper() or "SSD" in model.upper() else "HDD" if "Fixed" in media else None
             for partition in disk.associators("Win32_DiskDriveToDiskPartition"):
                 for logical in partition.associators("Win32_LogicalDiskToPartition"):
-                    if logical.DeviceID.rstrip("\\") == mountpoint.rstrip("\\").rstrip("/"):
-                        mt = getattr(disk, "MediaType", "")
-                        if "SSD" in (mt or "").upper() or disk.Model and "SSD" in disk.Model.upper():
-                            return "SSD"
-                        if "Fixed" in (mt or ""):
-                            return "HDD"
-        return "Unknown"
-    except Exception:
-        return "Unknown"
+                    if kind:
+                        _drive_types[logical.DeviceID.rstrip("\\")] = kind
+    finally:
+        pythoncom.CoUninitialize()
 
 
 def _get_volume_label(mountpoint: str) -> str:
@@ -173,7 +218,7 @@ def _scan_drive_sync(
         batch = []
 
     try:
-        for root, dirs, files in os.walk(drive_path, topdown=True, followlinks=False):
+        for root, dirs, files in work.walk(drive_path, topdown=True, followlinks=False):
             # Skip system areas, symlinks and junctions
             dirs[:] = [
                 d for d in dirs
@@ -219,7 +264,8 @@ def _scan_drive_sync(
 
 def start_scan(drive_paths: list[str]) -> int:
     """Create a scan session and launch background scanning. Returns session_id."""
-    drive_paths = [d for d in drive_paths if os.path.isdir(d)]
+    there = drive_check.each(drive_paths, os.path.isdir)
+    drive_paths = [d for d, ok in zip(drive_paths, there) if ok]
     conn = get_connection()
     try:
         cur = conn.execute(
@@ -231,8 +277,52 @@ def start_scan(drive_paths: list[str]) -> int:
     finally:
         conn.close()
 
-    _executor.submit(_run_full_scan, session_id, drive_paths)
+    w = work.Work("Scanning", volumes=tuple(sorted({drive_check.volume_of(d) for d in drive_paths})))
+    with _running_lock:
+        _running[session_id] = w
+
+    def run():
+        try:
+            with work.doing(w):
+                w.thread_id = threading.get_native_id()
+                _run_full_scan(session_id, drive_paths)
+        except work.Stopped:
+            pass
+        finally:
+            w.thread_ended = True
+            w.settle()
+            with _running_lock:
+                _running.pop(session_id, None)
+    # A thread per scan: one stuck on a dead drive must not use up a place that
+    # every later scan would wait for.
+    threading.Thread(target=run, name=f"scan-{session_id}", daemon=True).start()
     return session_id
+
+
+def stop_scan(session_id: int) -> bool:
+    """Stop a scan. What it found so far is dropped; the previous scan stays in use."""
+    with _running_lock:
+        w = _running.get(session_id)
+    if w is None:
+        return False
+    _set_status(session_id, "stopped")      # at once, even when the scan is stuck on a drive
+    w.stop()
+    return True
+
+
+def _set_status(session_id: int, status: str) -> None:
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE scan_sessions SET status=? WHERE id=? AND status='running'", (status, session_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _silent_drives(session_id: int) -> list[str]:
+    with _running_lock:
+        w = _running.get(session_id)
+    return w.silent_drives() if w else []
 
 
 def _run_full_scan(session_id: int, drive_paths: list[str]) -> None:
@@ -243,7 +333,7 @@ def _run_full_scan(session_id: int, drive_paths: list[str]) -> None:
         for drive in drive_paths:
             _scan_drive_sync(drive, session_id, progress)
         conn.execute(
-            "UPDATE scan_sessions SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            "UPDATE scan_sessions SET status=?, finished_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'",
             ("complete", session_id),
         )
         conn.commit()
@@ -276,16 +366,12 @@ def prune_old_sessions(keep: int = KEEP_SESSIONS) -> int:
     """Delete all but the newest *keep* completed sessions (and failed ones). Returns count removed."""
     conn = get_connection()
     try:
-        keep_ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM scan_sessions WHERE status='complete' ORDER BY id DESC LIMIT ?",
-            (keep,),
-        ).fetchall()]
-        running_ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM scan_sessions WHERE status='running'"
-        ).fetchall()]
-        protect = set(keep_ids) | set(running_ids)
-        old_ids = [r["id"] for r in conn.execute("SELECT id FROM scan_sessions").fetchall()
-                   if r["id"] not in protect]
+        # One read, not three: a scan that finished or started between separate reads was in
+        # none of the lists to keep, and its results were deleted.
+        sessions = conn.execute("SELECT id, status FROM scan_sessions ORDER BY id DESC").fetchall()
+        protect = set([r["id"] for r in sessions if r["status"] == "complete"][:keep])
+        protect.update(r["id"] for r in sessions if r["status"] == "running")
+        old_ids = [r["id"] for r in sessions if r["id"] not in protect]
         for sid in old_ids:
             conn.execute(
                 "DELETE FROM duplicate_files WHERE group_id IN "
@@ -317,6 +403,7 @@ def get_scan_status(session_id: int) -> dict:
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
             "files_found": count_row["cnt"] if count_row else 0,
+            "silent_drives": _silent_drives(session_id) if row["status"] == "running" else [],
         }
     finally:
         conn.close()

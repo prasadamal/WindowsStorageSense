@@ -7,6 +7,7 @@ delete, open), quick-access locations, and clipboard-style cut/copy/paste.
 
 import os
 import shutil
+import stat
 import pathlib
 import subprocess
 from datetime import datetime
@@ -14,6 +15,8 @@ from datetime import datetime
 from safety import check_destination, check_modifiable, normalize, validate_file_name
 from trash import trash_paths
 from private_area import is_private
+import drives
+import work
 
 
 # ---------------------------------------------------------------------------
@@ -73,6 +76,21 @@ def _entry_dict(name: str, full: str, is_dir: bool, st, is_link: bool = False) -
     }
 
 
+def _link_details(path: str, nth: int) -> tuple[bool, os.stat_result | None]:
+    """(is a folder, details) of what a link points to, or of the link itself when
+    the drive it points to does not answer."""
+    try:
+        target = os.readlink(path)
+        volume = drives.volume_of(target) if os.path.isabs(target) else ""
+        if volume and volume != drives.volume_of(path) and not drives.answers(volume, 1.0):
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x10), st      # a link to a folder
+    except (OSError, ValueError):
+        pass
+    st = os.stat(path)
+    return stat.S_ISDIR(st.st_mode), st
+
+
 def _format_entry(path: pathlib.Path) -> dict:
     """Return a normalised dict describing a single filesystem entry."""
     try:
@@ -120,15 +138,23 @@ def list_directory(path: str, show_hidden: bool = False) -> dict:
 
     entries = []
     hidden_count = 0
+    links = 0
     try:
         with os.scandir(p) as it:
-            for de in it:
+            for i, de in enumerate(it):
+                if i % 500 == 0:
+                    work.check()
+                is_link = de.is_symlink()
                 try:
-                    is_dir = de.is_dir()
-                    st = de.stat()
+                    if is_link:
+                        # Following a link asks the drive it points to, which may be gone.
+                        links += 1
+                        is_dir, st = _link_details(de.path, links)
+                    else:
+                        is_dir, st = de.is_dir(), de.stat()
                 except OSError:
                     is_dir, st = False, None
-                entry = _entry_dict(de.name, de.path, is_dir, st, de.is_symlink())
+                entry = _entry_dict(de.name, de.path, is_dir, st, is_link)
                 if not show_hidden and (entry["hidden"] or entry["system"]):
                     hidden_count += 1
                     continue
@@ -174,11 +200,9 @@ def get_quick_access() -> list:
         ("Videos",    home / "Videos"),
         ("OneDrive",  home / "OneDrive"),
     ]
-    result = []
-    for name, p in candidates:
-        if p.exists():
-            result.append({"name": name, "path": str(p)})
-    return result
+    # These folders can sit on a network drive: one that is gone must not hide the others.
+    there = drives.each([p for _, p in candidates], lambda p: p.exists())
+    return [{"name": name, "path": str(p)} for (name, p), ok in zip(candidates, there) if ok]
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +251,19 @@ def _transfer_problem(src_path: str, dest: pathlib.Path) -> str | None:
     return None
 
 
+def safe_move(src: str, dst: str) -> None:
+    """Move a file or folder. To another drive: copied under a temporary name and
+    checked before the original goes, so being cut off never leaves half a file
+    that looks finished (shutil.move would)."""
+    from organiser import executor
+    if executor._same_volume(src, os.path.dirname(dst)):
+        shutil.move(src, dst)
+        return
+    whole_folder = os.path.isdir(src) and not os.path.islink(src)
+    if (executor.move_tree if whole_folder else executor.move_file)(src, dst) != "moved":
+        raise OSError("copied, but the original is in use and was kept")
+
+
 def move_items(paths: list, destination: str) -> dict:
     """Move files/folders to the destination directory."""
     dest = pathlib.Path(destination)
@@ -234,7 +271,11 @@ def move_items(paths: list, destination: str) -> dict:
     if reason or not dest.is_dir():
         return {"moved": [], "errors": [f"Invalid destination {destination}: {reason or 'not a folder'}"]}
     moved, errors = [], []
-    for src_path in paths:
+    work.expect(len(paths))
+    for i, src_path in enumerate(paths):
+        if work.stopping():
+            errors.append(work.left_message(len(paths) - i))
+            break
         reason = check_modifiable(src_path) or _transfer_problem(src_path, dest)
         if reason:
             errors.append(f"{src_path}: {reason}")
@@ -243,8 +284,12 @@ def move_items(paths: list, destination: str) -> dict:
             src = pathlib.Path(src_path)
             if normalize(str(src.parent)) == normalize(str(dest)):
                 continue  # already there
-            shutil.move(str(src), str(_unique_target(dest, src)))
+            safe_move(str(src), str(_unique_target(dest, src)))
             moved.append(src_path)
+            work.item_done()
+        except work.Cancelled:
+            errors.append(work.left_message(len(paths) - i))
+            break
         except Exception as exc:
             errors.append(f"{src_path}: {exc}")
     return {"moved": moved, "errors": errors}
@@ -257,7 +302,11 @@ def copy_items(paths: list, destination: str) -> dict:
     if reason or not dest.is_dir():
         return {"copied": [], "errors": [f"Invalid destination {destination}: {reason or 'not a folder'}"]}
     copied, errors = [], []
-    for src_path in paths:
+    work.expect(len(paths))
+    for i, src_path in enumerate(paths):
+        if work.stopping():
+            errors.append(work.left_message(len(paths) - i))
+            break
         reason = _transfer_problem(src_path, dest)
         if reason:
             errors.append(f"{src_path}: {reason}")
@@ -270,6 +319,7 @@ def copy_items(paths: list, destination: str) -> dict:
             else:
                 shutil.copy2(str(src), str(target))
             copied.append(src_path)
+            work.item_done()
         except Exception as exc:
             errors.append(f"{src_path}: {exc}")
     return {"copied": copied, "errors": errors}
@@ -329,7 +379,7 @@ def search_files(root_path: str, query: str, limit: int = 200) -> list:
     query_lower = query.lower()
     results = []
     try:
-        for entry in root.rglob("*"):
+        for entry in work.everything_under(root):
             if query_lower in entry.name.lower():
                 results.append(_format_entry(entry))
                 if len(results) >= limit:

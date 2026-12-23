@@ -7,11 +7,16 @@
  *   3. Poll /health until the backend is ready (max ~30 s)
  *   4. Create the main BrowserWindow, show it, close splash
  *   5. Create system-tray icon
+ *
+ * This process draws the window frame and passes on every click, so it must
+ * never wait: it does not look at the person's files itself (a drive that has
+ * gone away would hold it for a minute) but asks the backend, with a time
+ * limit. keeper.js restarts the backend when it crashes or hangs.
  */
 
 const {
   app, BrowserWindow, Tray, Menu, shell, ipcMain,
-  nativeImage, dialog, protocol, net,
+  nativeImage, dialog, protocol, net, powerMonitor,
 } = require('electron');
 const path    = require('path');
 const { pathToFileURL } = require('url');
@@ -19,6 +24,7 @@ const { spawn } = require('child_process');
 const http    = require('http');
 const fs      = require('fs');
 const crypto  = require('crypto');
+const { createKeeper } = require('./keeper');
 
 const isDev     = process.env.NODE_ENV === 'development';
 
@@ -34,6 +40,9 @@ protocol.registerSchemesAsPrivileged([{
 }]);
 const API_PORT  = 8765;
 const API_URL   = `http://127.0.0.1:${API_PORT}`;
+// Chromium allows six connections per address. Six pictures or films that wait
+// for a slow drive must not keep the rest of the window waiting too.
+app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1');
 
 let mainWindow   = null;
 let splashWindow = null;
@@ -134,27 +143,33 @@ function startPythonBackend() {
     return;
   }
 
+  backendExitInfo = null;
   try {
-    pythonProcess = spawn(exe, args, {
+    const child = spawn(exe, args, {
       stdio: 'pipe',
       windowsHide: true,
       detached: false,
       env: { ...process.env, WSS_API_TOKEN: API_TOKEN },
     });
 
-    pythonProcess.stdout.on('data', (d) => console.log('[backend]', d.toString().trim()));
-    pythonProcess.stderr.on('data', (d) => console.error('[backend]', d.toString().trim()));
-    pythonProcess.on('exit', (code, signal) => {
+    pythonProcess = child;
+    child.stdout.on('data', (d) => console.log('[backend]', d.toString().trim()));
+    child.stderr.on('data', (d) => console.error('[backend]', d.toString().trim()));
+    child.on('exit', (code, signal) => {
       console.log(`[backend] exited — code ${code}, signal ${signal}`);
+      if (pythonProcess !== child) return;      // one we ended ourselves
       backendExitInfo = { code, signal };
       pythonProcess = null;
+      keeper.ended();
     });
-    pythonProcess.on('error', (err) => {
+    child.on('error', (err) => {
       console.error('[backend] spawn error:', err);
-      dialog.showErrorBox('Backend error', `Failed to start backend:\n${err.message}`);
+      backendExitInfo = { code: err.message, signal: null };
+      if (!mainWindow) dialog.showErrorBox('Backend error', `Failed to start backend:\n${err.message}`);
     });
   } catch (err) {
     console.error('Failed to spawn backend:', err);
+    backendExitInfo = { code: err.message, signal: null };
   }
 }
 
@@ -164,6 +179,50 @@ function stopPythonBackend() {
     pythonProcess = null;
   }
 }
+
+/** End the backend and wait (briefly) until it is gone, so its port is free. */
+function endPythonBackend() {
+  const child = pythonProcess;
+  pythonProcess = null;
+  if (!child || child.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    child.once('exit', () => { clearTimeout(timer); resolve(); });
+    try { child.kill(); } catch { resolve(); }
+  });
+}
+
+/** One request to the backend that always ends: the answer, or null. */
+function askBackend(route, { body = null, limit = 2000 } = {}) {
+  return new Promise((resolve) => {
+    const data = body === null ? null : JSON.stringify(body);
+    const headers = { [TOKEN_HEADER]: API_TOKEN };
+    if (data !== null) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = Buffer.byteLength(data); }
+    const req = http.request(API_URL + route, { method: data === null ? 'GET' : 'POST', headers, agent: false }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => {
+        clearTimeout(timer);
+        try { resolve(res.statusCode === 200 ? JSON.parse(text) : null); } catch { resolve(null); }
+      });
+    });
+    const timer = setTimeout(() => { req.destroy(); resolve(null); }, limit);
+    req.on('error', () => { clearTimeout(timer); resolve(null); });
+    req.end(data ?? undefined);
+  });
+}
+
+const keeper = createKeeper({
+  start: startPythonBackend,
+  ready: () => waitForBackend(),
+  ask: async (limit) => (await askBackend('/health', { limit }))?.authenticated === true,
+  end: endPythonBackend,
+  tell: (state) => {
+    console.log('[keeper]', state.status, state.why || '');
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('backend-state', state);
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Wait for backend to respond on /health
@@ -281,6 +340,7 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.on('did-start-loading', () => { viewerReady = false; });
+  keepWindowAlive(mainWindow);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // Open web links in the system browser; nothing else.
     if (isWebUrl(url)) shell.openExternal(url);
@@ -290,6 +350,55 @@ function createMainWindow() {
   // The UI is a single page: never navigate the app window anywhere else.
   mainWindow.webContents.on('will-navigate', (e, url) => {
     if (!isAppUrl(url)) e.preventDefault();
+  });
+}
+
+/**
+ * The page is a process of its own. If it crashes it is loaded again; if it
+ * stops answering, the person is asked. The backend, and any copy or move it is
+ * doing, is not affected by either.
+ */
+function keepWindowAlive(win) {
+  let asking = null;
+  let reloading = false;
+  let crashes = [];
+  const reload = () => {
+    reloading = true;           // loaded again once the hung page is really gone, below:
+    win.webContents.forcefullyCrashRenderer(); // a reload asked for before that is lost
+  };
+  win.on('unresponsive', async () => {
+    if (asking || app.isQuiting) return;
+    asking = new AbortController();
+    try {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: 'Adukku',
+        message: "Adukku's window stopped answering.",
+        detail: 'Reloading it takes a few seconds. Copying and moving files goes on in the background and is not affected.',
+        buttons: ['Reload the window', 'Wait'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+        signal: asking.signal,
+      });
+      if (response === 0 && !asking.signal.aborted && !win.isDestroyed()) reload();
+    } finally { asking = null; }
+  });
+  win.on('responsive', () => asking?.abort());
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[window] page process gone:', details.reason);
+    if (app.isQuiting || win.isDestroyed()) return;
+    if (reloading) { reloading = false; win.webContents.reload(); return; }
+    if (details.reason === 'clean-exit') return;
+    crashes = [...crashes.filter((t) => Date.now() - t < 60_000), Date.now()];
+    if (crashes.length <= 3) { win.webContents.reload(); return; }
+    dialog.showMessageBox(win, {
+      type: 'error', title: 'Adukku', message: "Adukku's window keeps closing.",
+      detail: 'Your files are not affected. Try again, or restart the PC if it goes on.', buttons: ['Try again', 'Quit'], noLink: true,
+    }).then(({ response }) => {
+      crashes = [];
+      if (response === 0) win.webContents.reload(); else quit();
+    });
   });
 }
 
@@ -334,10 +443,7 @@ function createTray() {
     { type: 'separator' },
     {
       label: 'Quit',
-      click: () => {
-        app.isQuiting = true;
-        app.quit();
-      },
+      click: () => quit(),
     },
   ]);
 
@@ -385,23 +491,28 @@ const sendFolder = (folder) => {
   }
 };
 
+const openPaths = async (names) => {
+  if (!names.length) return;
+  // The backend looks, not this process. When it cannot tell in time (a drive
+  // that is not answering), guess from the name: the page then shows the wait.
+  const what = (await askBackend('/explorer/what', { body: { paths: names }, limit: 3000 }))?.what
+    || names.map((n) => (path.extname(n) ? 'file' : 'folder'));
+  const i = what.findIndex(Boolean);
+  if (i < 0) return;
+  if (what[i] === 'folder') { sendFolder(names[i]); return; }
+  pendingViewer = names[i];
+  if (viewerReady && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('viewer-open', pendingViewer);
+    pendingViewer = null;
+  }
+};
+
+let startPaths = [];     // from the command line, looked at once the backend is up
 const adjustViewerQueue = (args, cwd) => {
   const candidates = args.slice(isDev || !app.isPackaged ? 2 : 1);
   if (candidates.includes('--files')) sendFolder('');
-  for (const arg of candidates) {
-    if (arg.startsWith('-')) continue;
-    const filename = path.resolve(cwd, arg);
-    try {
-      if (fs.statSync(filename).isDirectory()) { sendFolder(filename); break; }
-      if (!fs.statSync(filename).isFile()) continue;
-    } catch { continue; }
-    pendingViewer = filename;
-    if (viewerReady && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('viewer-open', filename);
-      pendingViewer = null;
-    }
-    break;
-  }
+  const names = candidates.filter((a) => !a.startsWith('-')).map((a) => path.resolve(cwd, a));
+  if (mainWindow) openPaths(names); else startPaths = names;
 };
 ipcMain.handle('folder-pending', (event) => {
   if (!fromAppWindow(event)) return null;
@@ -414,10 +525,14 @@ ipcMain.handle('folder-pending', (event) => {
 // Real Windows file drag (into File Explorer, mail, chat apps, or back into Adukku).
 const DRAG_FALLBACK_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVQ4T2NkYGD4z0AEYBzVMKoBQ0MDAwMDAwAAiAABNGs6zQAAAABJRU5ErkJggg==';
 let dragIcon = null;
-ipcMain.on('start-drag', (event, files) => {
+ipcMain.on('start-drag', async (event, files) => {
   if (!fromAppWindow(event) || !Array.isArray(files)) return;
-  const list = files.filter((f) => typeof f === 'string' && path.isAbsolute(f) && fs.existsSync(f)).slice(0, 1000);
-  if (!list.length) return;
+  const names = files.filter((f) => typeof f === 'string' && path.isAbsolute(f)).slice(0, 1000);
+  // Windows looks at the files when a drag starts, in this process. So ask first
+  // whether they are there, and start no drag from a drive that is not answering.
+  const what = (await askBackend('/explorer/what', { body: { paths: names }, limit: 1500 }))?.what;
+  const list = what ? names.filter((_, i) => what[i]) : [];
+  if (!list.length || event.sender.isDestroyed()) return;
   if (!dragIcon) {
     const png = [path.join(__dirname, '..', 'public', 'tray-icon.png'), path.join(process.resourcesPath || '', 'tray-icon.png')]
       .find((p) => fs.existsSync(p));
@@ -491,13 +606,23 @@ ipcMain.handle('viewer-save-archive', async (event, format) => {
 
 ipcMain.handle('api-url',        ()         => API_URL);
 ipcMain.handle('api-token',      (event)    => (fromAppWindow(event) ? API_TOKEN : null));
-ipcMain.handle('open-file',      (_, p)     => shell.openPath(String(p)));
-ipcMain.handle('show-item',      (_, p)     => shell.showItemInFolder(String(p)));
+// Opening a file with its usual app. Only Adukku's own window may ask, and
+// never for programs or scripts (those would run, not open).
+const RUNNABLE = /\.(exe|com|bat|cmd|msi|msp|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|scr|pif|cpl|hta|reg|lnk|url|jar|appref-ms|msc|scf|inf|application|gadget)$/i;
+ipcMain.handle('open-file', (event, p) => {
+  if (!fromAppWindow(event)) return 'Not allowed';
+  const target = String(p || '');
+  if (!path.isAbsolute(target) || RUNNABLE.test(target)) return 'Adukku does not start programs or scripts';
+  return shell.openPath(target);
+});
+ipcMain.handle('show-item', (event, p) => (fromAppWindow(event) ? shell.showItemInFolder(String(p)) : null));
 ipcMain.handle('open-external',  (_, url)   => {
   if (!isWebUrl(url)) throw new Error('Only http(s) links can be opened');
   return shell.openExternal(url);
 });
 ipcMain.handle('app-version',    ()         => app.getVersion());
+ipcMain.handle('backend-get',     (event)   => (fromAppWindow(event) ? keeper.state : null));
+ipcMain.handle('backend-restart', (event)   => { if (fromAppWindow(event)) keeper.restartNow(); });
 
 // ── Download report HTML to a temp file and open in browser ────────────────
 ipcMain.handle('open-report', async () => {
@@ -507,6 +632,7 @@ ipcMain.handle('open-report', async () => {
 
   return new Promise((resolve, reject) => {
     const file = fs.createWriteStream(dest);
+    file.on('error', reject);
     http_.get(`${API_URL}/report/export`, { headers: { [TOKEN_HEADER]: API_TOKEN } }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
@@ -530,7 +656,7 @@ ipcMain.handle('open-report', async () => {
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
-  require('./updater').setup({ getWindow: () => mainWindow, trusted: fromAppWindow });
+  require('./updater').setup({ getWindow: () => mainWindow, trusted: fromAppWindow, mayQuit });
   protocol.handle('app', (request) => {
     try {
       const url = new URL(request.url);
@@ -575,10 +701,64 @@ app.whenReady().then(async () => {
   setSplashProgress(90, 'Loading interface…');
   createMainWindow();
   createTray();
+  openPaths(startPaths);
+  keeper.watch();
+  powerMonitor.on('resume', () => keeper.woke());
 });
 
-app.on('before-quit', () => {
+/**
+ * Quitting ends the backend, and with it a copy or move that is still going.
+ * Ask first when there is one, then let it stop after the file it is at.
+ * Never waits long: not for the backend, and not for a drive that is stuck.
+ */
+let quitAgreed = false;
+let quitAsking = false;
+async function busyWork() {
+  const now = pythonProcess ? await askBackend('/work', { limit: 1500 }) : null;
+  return [...(now?.changing || []).map((w) => w.label), ...(now?.jobs || [])];
+}
+async function stopWork(seconds = 30) {
+  await askBackend('/work/stop-all', { body: {}, limit: 3000 });
+  for (let i = 0; i < seconds * 2 && (await busyWork()).length; i += 1) await new Promise((r) => setTimeout(r, 500));
+}
+async function mayQuit() {
+  if (quitAgreed) return true;
+  if (quitAsking) return false;
+  quitAsking = true;
+  try {
+    const going = await busyWork();
+    if (going.length) {
+      const { response } = await dialog.showMessageBox({
+        type: 'question',
+        title: 'Adukku',
+        message: 'Adukku is still busy with your files.',
+        detail: `${[...new Set(going)].slice(0, 5).join('\n')}\n\nIf you quit, Adukku first stops after the file it is at. What is finished stays and the rest is not done.`,
+        buttons: ['Keep going', 'Stop and quit'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response === 0) return false;
+      await stopWork();
+    }
+    quitAgreed = true;
+    return true;
+  } finally { quitAsking = false; }
+}
+async function quit() {
+  if (!(await mayQuit())) return;
   app.isQuiting = true;
+  app.quit();
+}
+
+app.on('before-quit', (event) => {
+  if (!quitAgreed && mainWindow) {
+    event.preventDefault();
+    quit();
+    return;
+  }
+  app.isQuiting = true;
+  keeper.stop();
   stopPythonBackend();
 });
 

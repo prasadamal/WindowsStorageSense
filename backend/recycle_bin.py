@@ -18,6 +18,7 @@ import struct
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
+import drives
 from safety import check_destination
 
 _EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
@@ -54,12 +55,21 @@ def build_info(original: str, size: int, deleted_at: float) -> bytes:
     return struct.pack("<qqqi", 2, size, filetime, len(name)) + name.encode("utf-16-le")
 
 
+def _can_have_bin(letter: str) -> bool:
+    """Network drives have no Recycle Bin, and asking one that is gone takes a
+    minute. The drive type comes from Windows itself, not from the drive."""
+    import ctypes
+    kind = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(f"{letter}:\\"))
+    return kind in (2, 3) and drives.answers(f"{letter}:")       # removable or fixed
+
+
 def bin_folders(roots: Optional[Iterable[str]] = None) -> list[str]:
     """The current user's Recycle Bin folders, one per drive."""
     if roots is None:
         if os.name != "nt":
             return []
-        roots = [f"{d}:\\$Recycle.Bin" for d in string.ascii_uppercase if os.path.isdir(f"{d}:\\$Recycle.Bin")]
+        roots = [f"{d}:\\$Recycle.Bin" for d in string.ascii_uppercase
+                 if _can_have_bin(d) and os.path.isdir(f"{d}:\\$Recycle.Bin")]
     folders = []
     for root in roots:
         try:

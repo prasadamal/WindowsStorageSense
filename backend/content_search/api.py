@@ -11,15 +11,16 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
+
+import work
 
 from . import collections as colls, embedder as emb_mod, provenance
 from .indexer import SearchService
 from .search import fast_name_search, run_query
 from .store import fts5_available
 
-router = APIRouter(prefix="/search")
+router = APIRouter(prefix="/search", route_class=work.WorkRoute)
 log = logging.getLogger("storageSense.search")
 
 _service: Optional[SearchService] = None
@@ -44,11 +45,19 @@ def startup() -> None:
     """Called from the app's lifespan: schedule re-indexing (only runs once the user enabled search)."""
     try:
         import scheduler
+        if _close_thread not in work.thread_ending:
+            work.thread_ending.append(_close_thread)
         s = service().settings()
         if s["schedule_hours"]:
             scheduler.add_interval_job(lambda: service().scheduled_run(), hours=s["schedule_hours"], job_id=JOB_ID)
     except Exception:
         log.exception("could not schedule search re-indexing")
+
+
+def _close_thread() -> None:
+    """The index keeps one connection per thread: close the one of a thread that ends."""
+    if _service is not None:
+        _service.store.close()
 
 
 def shutdown() -> None:
@@ -102,6 +111,7 @@ def get_folders():
 
 
 @router.post("/folders")
+@work.reads()
 def post_folders(req: FoldersRequest):
     svc = service()
     current = svc.settings()["folders"]
@@ -124,6 +134,7 @@ def get_settings():
 
 
 @router.post("/settings")
+@work.reads()
 def post_settings(req: SettingsRequest):
     changes = req.model_dump(exclude_none=True)
     svc = service()
@@ -137,23 +148,27 @@ def post_settings(req: SettingsRequest):
 
 
 @router.post("/index/start")
+@work.reads()
 def index_start(req: Optional[StartRequest] = None):
     return service().start(full=bool(req and req.full))
 
 
 @router.post("/index/pause")
+@work.reads()
 def index_pause():
     service().pause("paused by you")
     return service().status()
 
 
 @router.post("/index/resume")
+@work.reads()
 def index_resume():
     service().resume()
     return service().status()
 
 
 @router.post("/index/cancel")
+@work.reads()
 def index_cancel():
     service().cancel()
     return {"cancelled": True}
@@ -171,23 +186,23 @@ def index_delete():
 
 
 @router.post("/query")
-async def query(req: QueryRequest):
+@work.reads("Searching inside files")
+def query(req: QueryRequest):
     if req.collection and not colls.known(req.collection):
         raise HTTPException(400, "Unknown collection")
     if not req.query.strip() and not req.collection:
         raise HTTPException(400, "Type something to search for")
-    return await run_in_threadpool(run_query, service(), req.query, req.ignore, req.limit, None, req.mode,
-                                   req.collection)
+    return run_query(service(), req.query, req.ignore, req.limit, None, req.mode, req.collection)
 
 
 @router.get("/sources")
-async def get_sources(limit: int = 5000):
+def get_sources(limit: int = 5000):
     """Files in the searched folders grouped by where they were downloaded from (Windows only)."""
     store = service().store
     rows = store.conn.execute("SELECT path, name, size, mtime FROM files ORDER BY mtime DESC LIMIT ?",
                               (max(1, min(limit, 20000)),)).fetchall()
     files = [dict(r) for r in rows]
-    result = await run_in_threadpool(provenance.group_by_source, files)
+    result = provenance.group_by_source(files)
     result["supported"] = provenance.os.name == "nt"
     return result
 

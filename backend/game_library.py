@@ -26,6 +26,7 @@ try:
 except ImportError:
     HAS_WINREG = False
 
+import work
 from database import get_connection
 
 
@@ -115,7 +116,7 @@ def _exe_last_access(install_dir: str) -> Optional[str]:
         return None
     latest = 0.0
     try:
-        for root, _, files in os.walk(install_dir):
+        for root, _, files in work.walk(install_dir):
             for f in files:
                 if f.lower().endswith(".exe"):
                     try:

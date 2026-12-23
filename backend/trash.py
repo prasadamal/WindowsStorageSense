@@ -19,6 +19,7 @@ import os
 import sys
 from typing import Callable, Iterable, Optional
 
+import work
 from safety import check_modifiable
 
 IS_WINDOWS = sys.platform == "win32"
@@ -53,6 +54,7 @@ def path_size(path: str) -> int:
     stack = [path]
     while stack:
         current = stack.pop()
+        work.check()
         try:
             with os.scandir(current) as it:
                 for entry in it:
@@ -128,8 +130,14 @@ def trash_paths(
     errors: list[str] = []
     total_bytes = 0
     seen: set[str] = set()
+    paths = list(paths)
+    if not dry_run:
+        work.expect(len(paths))
 
-    for path in paths:
+    for i, path in enumerate(paths):
+        if not dry_run and work.stopping():
+            skipped.append(work.left_message(len(paths) - i))
+            break
         if not path or path in seen:
             continue
         seen.add(path)
@@ -161,6 +169,7 @@ def trash_paths(
             continue
         done.append(path)
         total_bytes += size
+        work.item_done()
 
     return {
         "dry_run": dry_run,

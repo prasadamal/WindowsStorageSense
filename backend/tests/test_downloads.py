@@ -26,11 +26,27 @@ def test_zero_days_is_rejected(downloads, fake_bin):
     assert fake_bin.received == []
 
 
-def test_organize_dry_run(downloads):
-    f = write(downloads / "photo.jpg")
-    write(downloads / "Images" / "photo.jpg")
+def test_organize_previews_skips_and_can_be_undone(downloads, db):
+    import database
+    from organiser import executor
+    import organiser.api as oapi
+    oapi._runner = None
+    f = age(write(downloads / "photo.jpg"), 3)
+    age(write(downloads / "Images" / "photo.jpg"), 3)
+    partial = write(downloads / "movie.mkv.crdownload", b"x")
+    fresh = write(downloads / "just-now.pdf")
+    hidden = age(write(downloads / ".config"), 3)
     preview = dm.organize_downloads(dry_run=True)
     assert preview["files_moved"] == 1 and f.exists()
     assert preview["operations"][0]["to"].endswith("photo (1).jpg")
-    dm.organize_downloads()
+    reasons = {s["name"]: s["reason"] for s in preview["skipped"]}
+    assert reasons == {"movie.mkv.crdownload": "still downloading", "just-now.pdf": "downloaded in the last hour",
+                       ".config": "hidden or system file"}
+    res = dm.organize_downloads(dry_run=False, wait=True)
     assert (downloads / "Images" / "photo (1).jpg").exists() and not f.exists()
+    assert partial.exists() and fresh.exists() and hidden.exists()
+    r = oapi.runner()
+    r.undo(res["run_id"])
+    r.wait(10)
+    assert f.exists() and not (downloads / "Images" / "photo (1).jpg").exists()
+    oapi._runner = None

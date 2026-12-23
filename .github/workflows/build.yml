@@ -96,7 +96,7 @@ jobs:
 
       - name: Install backend + test dependencies
         working-directory: backend
-        run: python -m pip install -r requirements-dev.txt --quiet
+        run: python -m pip install --require-hashes -r requirements-dev.lock --quiet
 
       # Every delete path, the path-safety rules and the API token check are
       # covered here. The build below only runs if these pass.
@@ -144,7 +144,7 @@ jobs:
       # ── Python backend ───────────────────────────────────────────────────────
       - name: Install Python dependencies
         working-directory: backend
-        run: python -m pip install -r requirements.txt pyinstaller --quiet
+        run: python -m pip install --require-hashes -r requirements-build.lock --quiet
 
       - name: Fetch bundled FFmpeg, 7-Zip and search model (pinned, hash-checked)
         run: python scripts/fetch-tools.py
@@ -160,7 +160,7 @@ jobs:
 
       - name: Run frontend unit tests
         working-directory: frontend
-        run: node --test src/viewers/csv.test.mjs src/find/findUtils.test.mjs src/home/homeUtils.test.mjs src/comingup/comingUpUtils.test.mjs src/organise/organiseUtils.test.mjs src/files/explorerUtils.test.mjs
+        run: node --test src/viewers/csv.test.mjs src/find/findUtils.test.mjs src/home/homeUtils.test.mjs src/comingup/comingUpUtils.test.mjs src/organise/organiseUtils.test.mjs src/files/explorerUtils.test.mjs src/work/workUtils.test.mjs electron/keeper.test.js
 
       - name: Build React frontend
         working-directory: frontend

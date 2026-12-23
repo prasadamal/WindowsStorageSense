@@ -31,7 +31,7 @@ function ScanPanel({ drives, onScanStart, scanning }) {
           >
             <HardDrive className="w-3.5 h-3.5" />
             {d.label || d.path}
-            <span className="text-xs text-slate-400">({formatBytes(d.total_bytes)})</span>
+            <span className="text-xs text-slate-400">({d.not_answering ? 'not answering' : formatBytes(d.total_bytes)})</span>
           </button>
         ))}
       </div>
@@ -77,7 +77,7 @@ export default function StorageAnalyzer() {
       const poll = setInterval(async () => {
         const s = await pollScanStatus(sid);
         if (s) setFilesFound(s.files_found || 0);
-        if (s?.status === 'complete') {
+        if (s && s.status !== 'running') {
           clearInterval(poll);
           setScanning(false);
           loadData();

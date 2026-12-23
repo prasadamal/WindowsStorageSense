@@ -26,6 +26,17 @@ private folders out of sight, and can move Windows' Documents/Downloads/
 Pictures/Videos/Music folders to the files drive. Changing those Windows
 folder locations (SHSetKnownFolderPath) has only been tested with a stand-in,
 not on a real Windows PC yet.
+Release report fixes (9 Dec): cross-drive folder moves never half-delete an
+original (read-only files cleared, files in use reported, Undo merges back);
+interrupted runs and copies are repaired on the next start (without holding
+up the start when a drive is stuck) and quitting during a move asks first,
+then stops after the file it is at; "Organize Downloads" previews, skips downloads in
+progress and recent files, and has Undo; Python packages are locked with
+hashes; opening files from the window refuses programs; Internet Transfer
+says plainly that files go to file.io; a privacy policy draft is in
+docs/PRIVACY_POLICY.md. Moving Windows' Downloads folder is now exercised for
+real on GitHub's disposable Windows machines. Still needs a person on a real
+PC: the quit prompt, and a power cut in the middle of a move.
 
 ## Find by what's inside (branch `claude/content-search`, built on PR #17)
 

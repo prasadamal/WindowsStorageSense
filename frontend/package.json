@@ -17,10 +17,10 @@
     "lint": "eslint src electron"
   },
   "dependencies": {
-    "axios": "^1.6.8",
+    "axios": "^1.22.0",
     "electron-updater": "6.8.12",
     "lucide-react": "^0.376.0",
-    "pdfjs-dist": "5.7.284",
+    "pdfjs-dist": "6.5.438",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.23.1",
@@ -58,6 +58,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/**/*.test.js",
       "public/**/*"
     ],
     "extraResources": [

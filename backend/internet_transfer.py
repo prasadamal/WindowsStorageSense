@@ -7,10 +7,13 @@ URL (file expires after the configured period or first download).
 Also provides a helper to launch the Windows Bluetooth File Transfer wizard.
 """
 
+import io
 import pathlib
 import subprocess
 
 import httpx
+
+import work
 
 
 # ---------------------------------------------------------------------------
@@ -21,7 +24,15 @@ import httpx
 _MAX_FILE_BYTES = 2_147_483_648  # 2 GiB
 
 
-async def upload_file(file_path: str, expires: str = "14d") -> dict:
+class _Watched(io.FileIO):
+    """The file being sent. Every block read is a chance to stop."""
+
+    def read(self, size: int = -1) -> bytes:
+        work.check()
+        return super().read(size)
+
+
+def upload_file(file_path: str, expires: str = "14d") -> dict:
     """
     Upload *file_path* to file.io and return the download link.
 
@@ -49,9 +60,9 @@ async def upload_file(file_path: str, expires: str = "14d") -> dict:
         return {"error": "File exceeds the 2 GB limit for internet transfer."}
 
     try:
-        async with httpx.AsyncClient(timeout=300.0) as client:
-            with open(file_path, "rb") as fh:
-                response = await client.post(
+        with httpx.Client(timeout=300.0) as client:
+            with _Watched(file_path) as fh:
+                response = client.post(
                     "https://file.io",
                     files={"file": (path.name, fh, "application/octet-stream")},
                     data={"expires": expires},

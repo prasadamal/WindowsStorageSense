@@ -10,18 +10,19 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import APIRouter, HTTPException
-from fastapi.concurrency import run_in_threadpool
 
 import cleanup_plan as cp
+import drives
+import work
 from database import get_connection
 from duplicate_finder import get_duplicate_groups
 from safety import user_home
 from scanner import get_category_summary, get_latest_session_id, list_drives
 
-router = APIRouter()
+router = APIRouter(route_class=work.WorkRoute)
 
 _junk_cache: dict = {"at": 0.0, "value": (0, 0)}
 _junk_lock = threading.Lock()
@@ -84,24 +85,38 @@ def _ctx(protected: list[str]) -> cp.Ctx:
     return cp.make_ctx(time.time(), user_home(), protected, os.environ.get("OneDrive"))
 
 
+def _still_there() -> Callable[[str], bool]:
+    """os.path.exists that does not wait for a drive that is not answering:
+    nothing on such a drive is suggested."""
+    known: dict[str, bool] = {}
+
+    def there(path: str) -> bool:
+        work.check()
+        volume = drives.volume_of(path)
+        if volume not in known:
+            known[volume] = drives.answers(volume)
+        return known[volume] and os.path.exists(path)
+    return there
+
+
 def compute_plan(session_id: int, item_limit: int = 0) -> dict:
     protected = _protected_paths()
     junk_bytes, junk_count = _junk_totals()
     return cp.build_plan(_scan_rows(session_id), _ctx(protected), _duplicate_extras(session_id),
-                         junk_bytes, junk_count, item_limit, exists=os.path.exists)
+                         junk_bytes, junk_count, item_limit, exists=_still_there())
 
 
 @router.get("/cleanup/plan")
-async def get_plan():
+def get_plan():
     sid = get_latest_session_id()
     if sid is None:
         return {"has_data": False, "rules": [], "total_bytes": 0, "total_count": 0, "protected_kept": 0}
-    plan = await run_in_threadpool(compute_plan, sid)
+    plan = compute_plan(sid)
     return {"has_data": True, **plan}
 
 
 @router.get("/cleanup/rule/{rule_id}")
-async def get_rule(rule_id: str, limit: int = 500):
+def get_rule(rule_id: str, limit: int = 500):
     """The files behind one reviewable rule (biggest first). Duplicates and junk have their own pages."""
     if rule_id not in {r[0] for r in cp.RULES}:
         raise HTTPException(404, "Unknown rule")
@@ -109,7 +124,7 @@ async def get_rule(rule_id: str, limit: int = 500):
     if sid is None:
         raise HTTPException(404, "Run a scan first")
     limit = max(1, min(limit, 2000))
-    plan = await run_in_threadpool(compute_plan, sid, limit)
+    plan = compute_plan(sid, limit)
     rule = next((r for r in plan["rules"] if r["id"] == rule_id), None)
     base = next(r for r in cp.RULES if r[0] == rule_id)
     return rule or {"id": rule_id, "title": base[1], "emoji": base[2], "rule": base[3], "action": "paths",
@@ -150,15 +165,15 @@ def _overview(session_id: int) -> dict:
 
 
 @router.get("/home")
-async def home():
+@work.reads("Opening Home")
+def home():
     """Everything the Home page needs in one call."""
-    drives = await run_in_threadpool(list_drives)
-    out = {"drives": drives, "has_data": False}
+    out = {"drives": list_drives(), "has_data": False}
     sid = get_latest_session_id()
     if sid is not None:
-        out.update(await run_in_threadpool(_overview, sid))
+        out.update(_overview(sid))
         out["has_data"] = True
-        plan = await run_in_threadpool(compute_plan, sid)
+        plan = compute_plan(sid)
         out["cleanup"] = plan
     try:
         import content_search.api as cs
@@ -207,13 +222,14 @@ def _coming_up(days: int) -> list[dict]:
 
 
 @router.get("/coming-up")
-async def coming_up(days: int = 90):
+def coming_up(days: int = 90):
     days = max(7, min(days, 365))
-    items = await run_in_threadpool(_coming_up, days)
+    items = _coming_up(days)
     return {"items": items, "summary": cu.summary(items), "days": days}
 
 
 @router.post("/reminders")
+@work.reads()
 def add_reminder(req: ReminderRequest):
     from datetime import datetime, timezone
     if not os.path.isabs(req.path) or not os.path.isfile(req.path):
@@ -231,6 +247,7 @@ def add_reminder(req: ReminderRequest):
 
 
 @router.post("/reminders/{reminder_id}/done")
+@work.reads()
 def finish_reminder(reminder_id: int):
     conn = get_connection()
     try:
@@ -242,6 +259,7 @@ def finish_reminder(reminder_id: int):
 
 
 @router.post("/coming-up/dismiss")
+@work.reads()
 def dismiss(req: DismissRequest):
     """Hide one document date ("I've renewed it"). The file itself is untouched."""
     conn = get_connection()
