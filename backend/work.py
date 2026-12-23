@@ -354,22 +354,35 @@ class _Lanes:
         self._lock = threading.Lock()
         self._running: dict[str, set[Work]] = {}
         self._queue: dict[str, list[tuple[Work, Callable[[], Any]]]] = {}
+        self._asking: set[str] = set()
 
     def add(self, w: Work, run: Callable[[], Any]) -> None:
         with self._lock:
             self._queue.setdefault(w.lane, []).append((w, run))
         self.push(w.lane)
+        with self._lock:
+            if not w.volumes or w.lane not in self._queue or w.lane in self._asking:
+                return
+            self._asking.add(w.lane)
+        threads.run(lambda: self._ask(w))
 
-    def push(self, lane: str) -> None:
+    def _ask(self, w: Work) -> None:
+        """The lane is full. If its drives answer, nothing in it is stuck: let the queue go on."""
+        fine = all(drives.answers(v, GRACE) for v in w.volumes)
+        with self._lock:
+            self._asking.discard(w.lane)
+        self.push(w.lane, fine)
+
+    def push(self, lane: str, fine: bool = False) -> None:
         """Start everything in the queue there is a place for."""
         while True:
             with self._lock:
-                following = self._next(lane)
+                following = self._next(lane, fine)
             if following is None:
                 return
             threads.run(functools.partial(self._lane, *following))
 
-    def _next(self, lane: str) -> Optional[tuple[Work, Callable[[], Any]]]:
+    def _next(self, lane: str, fine: bool = False) -> Optional[tuple[Work, Callable[[], Any]]]:
         """Take the next one from the queue, if there is a place. Called with the lock held."""
         line, running = self._queue.get(lane, []), self._running.get(lane, set())
         while line and line[0][0].over.is_set():                # stopped while it waited
@@ -378,7 +391,9 @@ class _Lanes:
             self._queue.pop(lane, None)
             return None
         width = line[0][0].width
-        if len(running) >= 4 * width or sum(not r.getting_on() for r in running) >= width:
+        if len(running) >= 4 * width:
+            return None
+        if not fine and sum(not r.getting_on() for r in running) >= width:
             return None
         self._running.setdefault(lane, set()).add(line[0][0])
         return line.pop(0)

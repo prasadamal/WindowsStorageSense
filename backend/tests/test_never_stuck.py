@@ -231,17 +231,15 @@ def test_big_jobs_on_a_drive_do_not_make_a_click_on_it_wait(client, fake_windows
     over = threading.Event()
 
     def endless(*a, **kw):
-        while not over.is_set():
-            work.check("still going")
-            time.sleep(0.02)
+        over.wait(20)
         return []
     monkeypatch.setattr(main.da, "get_largest_files", endless)
-    monkeypatch.setattr(work, "GRACE", 0.3)
+    monkeypatch.setattr(work, "GRACE", 0.05)
     try:
         for _ in range(work.LANE_WIDTH + 4):
             assert client.post("/analyzer/largest-files", headers=WINDOW,
                                json={"root_paths": [str(fake_windows.documents)]}).status_code == 202
-        time.sleep(0.4)
+        monkeypatch.setattr(work, "GRACE", 1.0)
         r = quick(client, "/explorer/list", params={"path": str(fake_windows.documents)})
         assert r.status_code == 200 and [e["name"] for e in r.json()["entries"]] == ["cv.docx"]
     finally:
