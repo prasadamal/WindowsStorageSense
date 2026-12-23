@@ -78,7 +78,7 @@ int wmain(int n, wchar_t** a) {
         grab(cur); const double t = Now() - t0; polls++;
         if (first < 0 && differ(base, cur) > (int)cur.size() / 200) { first = t; if (n > 7) SaveScreen(screen, a[7]); }
         if (differ(last, cur) > 20) { changed = t; last = cur; }
-        if (first >= 0 && t - changed > 2500) break;
+        if (first >= 0 && t - changed > 9000) break;
         if (t > 90000) return Fail(first < 0 ? "no rows in 90 seconds" : "never settled");
         Sleep(1);
     }

@@ -11,7 +11,7 @@ async function ready() {
   }
   if (!(await p.run(() => location.hash.startsWith('#/explorer')))) { await p.run(() => { location.hash = '#/explorer'; }); await sleep(1500); }
   await p.run((q) => { const first = document.querySelector('[data-path]')?.dataset.path || '';
-    if (first && first.slice(0, first.lastIndexOf('\\') + 1) !== q) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace' })); }, parent);
+    if (first && first.slice(0, first.lastIndexOf('\\') + 1) !== q) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace' })); else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5' })); }, parent);
   await p.until((f) => [...document.querySelectorAll('[data-path]')].some((r) => r.dataset.path === f), folder);
   await sleep(400);
   await p.run((f) => { [...document.querySelectorAll('[data-path]')].find((r) => r.dataset.path === f).click(); }, folder);
