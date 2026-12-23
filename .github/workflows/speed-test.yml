@@ -1,0 +1,66 @@
+name: File list speed test
+
+# Builds the small native test app in speed-test/ and times it beside Adukku and
+# File Explorer on this machine. It never touches the Adukku build.
+on:
+  push:
+    branches:
+      - claude/native-speed-test
+    paths:
+      - speed-test/**
+      - .github/workflows/speed-test.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read           # To fetch the Adukku installer built from main
+
+env:
+  # Build of main at 4be05d3 (22 Dec 2026). GitHub keeps it until 5 Jan 2027.
+  ADUKKU_RUN: '50952482103'
+
+jobs:
+  build-and-time:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build
+        shell: cmd
+        run: speed-test\build.cmd
+      - name: Upload the app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: FileListSpeedTest
+          path: speed-test/FileListSpeedTest.exe
+      - name: Fetch the Adukku installer
+        id: adukku
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Adukku-installer
+          run-id: ${{ env.ADUKKU_RUN }}
+          github-token: ${{ github.token }}
+          path: adukku-installer
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Time all three
+        shell: pwsh
+        run: |
+          $exe = ''
+          if ('${{ steps.adukku.outcome }}' -eq 'success') {
+            $setup = Get-ChildItem adukku-installer -Recurse -Filter '*Setup*.exe' | Select-Object -First 1
+            $dir = Join-Path $env:RUNNER_TEMP 'Adukku'
+            Start-Process $setup.FullName -ArgumentList '/S', "/D=$dir" -Wait
+            $exe = Join-Path $dir 'Adukku.exe'
+          }
+          ./speed-test/ci/measure.ps1 -AdukkuExe $exe -Sessions 5
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: results
+          path: speed-test/results
