@@ -7,7 +7,7 @@
  * choice when names clash, Undo (Ctrl+Z), the Recycle Bin, Properties, the
  * shared Windows clipboard and "More Windows options" from the shell.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   FolderOpen, File, ChevronRight, ArrowLeft, ArrowRight, ArrowUp, Search, Plus, Trash2, Copy,
@@ -20,8 +20,9 @@ import { formatBytes, formatRelativeDate } from '../utils';
 import { mediaUrl } from '../viewers/shared';
 import {
   RECYCLE_BIN, sortEntries, nextSort, clickSelect, arrowSelect, historyPush, historyGo, newTab, tabTitle,
-  parentOf, dropMode, canDrop, wantsThumbnail,
+  parentOf, dropMode, canDrop, wantsThumbnail, selectedInOrder,
 } from '../files/explorerUtils.mjs';
+import EntryList from '../files/EntryList';
 import { TransfersPanel, ConflictDialog, PropertiesPanel, RecycleBinView } from '../files/panels';
 
 const ICON_MAP = {
@@ -36,7 +37,6 @@ const ICON_MAP = {
   file:     <File       className="w-4 h-4 text-slate-400" />,
 };
 const entryIcon = (entry) => ICON_MAP[entry.icon] ?? ICON_MAP.file;
-const PAGE = 400;
 const DRAG_TYPE = 'application/x-adukku-paths';
 const isWindows = () => window.electron?.platform === 'win32';
 
@@ -126,7 +126,7 @@ export default function FileExplorerPage() {
   const [sort, setSort] = useState(() => store.get('adukku.files.sort', { key: 'name', dir: 'asc' }));
   const [viewMode, setViewMode] = useState(() => store.get('adukku.files.view', 'list'));
   const [showHidden, setShowHidden] = useState(() => store.get('adukku.files.hidden', false));
-  const [limit, setLimit] = useState(PAGE);
+  const [drawn, setDrawn] = useState({ from: 0, to: 0 }); // picture view: the tiles on the page
 
   const [sel, setSel] = useState({ selected: new Set(), anchor: null, focus: null });
   const [clipboard, setClipboard] = useState({ paths: [], mode: null });
@@ -144,6 +144,9 @@ export default function FileExplorerPage() {
   const [thumbs, setThumbs] = useState({});
   const [wake, setWake] = useState(0);
   const pendingSelect = useRef(null);
+  const scroller = useRef(null);
+  const listRef = useRef(null);
+  const reveal = useRef(null); // { path, block }: scroll to this item once it is in the list
 
   // ---- tabs ---------------------------------------------------------------
   const updateActive = useCallback((fn) => {
@@ -211,7 +214,7 @@ export default function FileExplorerPage() {
   }, []);
 
   useEffect(() => {
-    setSearchResults(null); setSearchQuery(''); setLimit(PAGE); setAddress(null);
+    setSearchResults(null); setSearchQuery(''); setAddress(null);
     if (!path || path === RECYCLE_BIN) { setListing({ path, entries: [], breadcrumbs: [], hidden_count: 0 }); return; }
     let cancelled = false;
     setLoading(true); setError('');
@@ -221,10 +224,12 @@ export default function FileExplorerPage() {
         setListing(res.data);
         const want = pendingSelect.current;
         pendingSelect.current = null;
-        setSel(want ? { selected: new Set([want]), anchor: want, focus: want } : (s) => ({
-          ...s, selected: new Set([...s.selected].filter((p) => res.data.entries.some((e) => e.path === p))),
-        }));
-        if (want) setTimeout(() => document.querySelector(`[data-path="${CSS.escape(want)}"]`)?.scrollIntoView({ block: 'center' }), 50);
+        setSel(want ? { selected: new Set([want]), anchor: want, focus: want } : (s) => {
+          if (!s.selected.size) return s;
+          const here = new Set(res.data.entries.map((e) => e.path));
+          return { ...s, selected: new Set([...s.selected].filter((p) => here.has(p))) };
+        });
+        if (want) reveal.current = { path: want, block: 'center' };
       })
       .catch((err) => { if (!cancelled) { setError(err.response?.data?.detail || 'Cannot open this location.'); setListing({ path, entries: [], breadcrumbs: [], hidden_count: 0 }); } })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -238,20 +243,36 @@ export default function FileExplorerPage() {
     () => sortEntries(searchResults ?? listing.entries, sort.key, sort.dir),
     [searchResults, listing.entries, sort],
   );
-  const shown = displayEntries.slice(0, limit);
   const paths = useMemo(() => displayEntries.map((e) => e.path), [displayEntries]);
   const selected = sel.selected;
-  const selectedList = () => paths.filter((p) => selected.has(p));
+  const selectedList = () => selectedInOrder(paths, selected);
+  const cutPaths = useMemo(() => new Set(clipboard.mode === 'cut' ? clipboard.paths : []), [clipboard]);
+
+  useLayoutEffect(() => {
+    if (!reveal.current) return;
+    const { path: target, block } = reveal.current;
+    reveal.current = null;
+    listRef.current?.scrollToIndex(paths.indexOf(target), block);
+  }, [paths, sel]);
 
   // ---- thumbnails (grid view) ---------------------------------------------------
+  // Asked for once the scrolling pauses, so flying past thousands of pictures
+  // does not make a preview of each one.
+  const drawnTimer = useRef(0);
+  const onRange = useCallback((from, to) => {
+    clearTimeout(drawnTimer.current);
+    drawnTimer.current = setTimeout(() => setDrawn({ from, to }), 100);
+  }, []);
+  useEffect(() => () => clearTimeout(drawnTimer.current), []);
   useEffect(() => {
     if (viewMode !== 'grid') return;
-    const want = shown.filter((e) => wantsThumbnail(e) && !(e.path in thumbs)).map((e) => e.path).slice(0, 300);
+    const want = displayEntries.slice(drawn.from, drawn.to)
+      .filter((e) => wantsThumbnail(e) && !(e.path in thumbs)).map((e) => e.path).slice(0, 300);
     if (!want.length) return;
     api.post('/view/sign', { paths: want }).then((r) => {
       setThumbs((t) => ({ ...t, ...Object.fromEntries(want.map((p) => [p, r.data.signed?.[p] || null])) }));
     }).catch(() => {});
-  }, [viewMode, shown]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [viewMode, displayEntries, drawn, thumbs]);
 
   // ---- transfers --------------------------------------------------------------------
   const startTransfer = useCallback(async (srcs, dest, mode, policy) => {
@@ -486,7 +507,7 @@ export default function FileExplorerPage() {
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || k.renaming || k.conflict || k.ctxMenu) return;
       const ctrl = e.ctrlKey || e.metaKey;
-      const list = k.paths.filter((p) => k.selected.has(p));
+      const list = selectedInOrder(k.paths, k.selected);
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       const stop = () => { e.preventDefault(); e.stopPropagation(); };
       if (ctrl && e.shiftKey && key === 'n') { stop(); newFolder(); return; }
@@ -511,7 +532,7 @@ export default function FileExplorerPage() {
         const step = key === 'ArrowDown' ? 1 : -1;
         setSel((s) => {
           const next = arrowSelect(k.paths, s.selected, s.anchor, s.focus, step, e.shiftKey);
-          setTimeout(() => document.querySelector(`[data-path="${CSS.escape(next.focus)}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+          reveal.current = { path: next.focus, block: 'nearest' };
           return next;
         });
         return;
@@ -524,17 +545,66 @@ export default function FileExplorerPage() {
 
   // ---- render helpers ------------------------------------------------------------------------
   const crumbs = listing.breadcrumbs || [];
-  const selBytes = displayEntries.filter((e) => selected.has(e.path)).reduce((a, e) => a + (e.size_bytes || 0), 0);
+  const selBytes = useMemo(
+    () => (selected.size ? displayEntries.reduce((a, e) => (selected.has(e.path) ? a + (e.size_bytes || 0) : a), 0) : 0),
+    [displayEntries, selected],
+  );
   const sortHeader = (key, label, cls = '') => (
     <th className={`py-1.5 px-2 font-medium select-none cursor-pointer hover:text-slate-300 ${cls}`}
       onClick={() => setSort(nextSort(sort, key))} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       {label}{sort.key === key ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : ''}
     </th>
   );
-  const onScroll = (e) => {
-    const el = e.currentTarget;
-    if (el.scrollTop + el.clientHeight > el.scrollHeight - 400 && limit < displayEntries.length) setLimit((n) => n + PAGE);
-  };
+  const listHeader = (
+    <thead className="sticky top-0 bg-surface-950 z-10">
+      <tr className="text-slate-500 text-xs border-b border-slate-700/50">
+        {sortHeader('name', 'Name', 'text-left')}
+        {sortHeader('modified', 'Modified', 'text-right w-32')}
+        {sortHeader('type', 'Type', 'text-left w-20')}
+        {sortHeader('size', 'Size', 'text-right w-24')}
+      </tr>
+    </thead>
+  );
+  const renderRow = (entry, index) => (
+    <tr key={entry.path} data-path={entry.path} data-renaming={renaming === entry.path || undefined}
+      aria-rowindex={index + 2} draggable={renaming !== entry.path}
+      onDragStart={(e) => dragStart(e, entry)}
+      {...(entry.is_dir ? dropHandlers(entry.path) : {})}
+      className={`cursor-default select-none ${dropTarget === entry.path ? 'bg-brand-600/30' : selected.has(entry.path) ? 'bg-brand-600/20 text-white' : 'hover:bg-slate-700/30 text-slate-300'} ${entry.hidden ? 'opacity-60' : ''} ${cutPaths.has(entry.path) ? 'opacity-50' : ''}`}
+      onClick={(e) => onItemClick(entry, e)} onDoubleClick={() => open(entry)} onContextMenu={(e) => itemMenu(e, entry)}>
+      <td className="py-1 px-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {entryIcon(entry)}
+          {renaming === entry.path
+            ? <RenameInput value={entry.name} onConfirm={confirmRename} onCancel={() => setRenaming(null)} />
+            : <span className="truncate" title={searchResults ? entry.path : entry.name}>{entry.name}</span>}
+          <CloudBadge cloud={entry.cloud} />
+        </div>
+        {searchResults && <div className="pl-6 text-[11px] text-slate-500 truncate">{parentOf(entry.path)}</div>}
+      </td>
+      <td className="py-1 px-2 text-right text-slate-500 text-xs" title={entry.modified}>{formatRelativeDate(entry.modified)}</td>
+      <td className="py-1 px-2 text-slate-500 text-xs truncate">{entry.is_dir ? 'Folder' : (entry.extension || '').replace('.', '').toUpperCase() || 'File'}</td>
+      <td className="py-1 px-2 text-right text-slate-500 text-xs">{entry.is_dir ? '' : formatBytes(entry.size_bytes)}</td>
+    </tr>
+  );
+  const renderTile = (entry, style) => (
+    <div key={entry.path} data-path={entry.path} style={style} draggable={renaming !== entry.path}
+      onDragStart={(e) => dragStart(e, entry)} {...(entry.is_dir ? dropHandlers(entry.path) : {})}
+      className={`flex flex-col items-center gap-1 p-2 rounded-lg select-none text-center transition-colors ${
+        dropTarget === entry.path ? 'bg-brand-600/30' : selected.has(entry.path) ? 'bg-brand-600/25 ring-1 ring-brand-500' : 'hover:bg-slate-700/40'} ${entry.hidden ? 'opacity-60' : ''}`}
+      onClick={(e) => onItemClick(entry, e)} onDoubleClick={() => open(entry)} onContextMenu={(e) => itemMenu(e, entry)}>
+      <div className="h-24 w-full flex items-center justify-center overflow-hidden rounded bg-slate-800/40">
+        {thumbs[entry.path]
+          ? <img loading="lazy" alt="" className="max-h-24 max-w-full object-contain" src={mediaUrl('/view/thumb', thumbs[entry.path], { w: 192 })}
+              onError={() => setThumbs((t) => ({ ...t, [entry.path]: null }))} />
+          : <span className="scale-[2.5]">{entryIcon(entry)}</span>}
+      </div>
+      {renaming === entry.path
+        ? <RenameInput value={entry.name} onConfirm={confirmRename} onCancel={() => setRenaming(null)} />
+        : <span className="text-xs text-slate-300 line-clamp-2 leading-tight w-full break-all" title={entry.name}>{entry.name}</span>}
+      <span className="flex items-center gap-1 text-[11px] text-slate-600"><CloudBadge cloud={entry.cloud} />{!entry.is_dir && formatBytes(entry.size_bytes)}</span>
+    </div>
+  );
   const sideItem = (key, icon, label, target, extra = null) => (
     <button key={key} onClick={() => go(target)} title={target === RECYCLE_BIN ? 'Recycle Bin' : target}
       {...dropHandlers(target)}
@@ -644,8 +714,7 @@ export default function FileExplorerPage() {
 
           <div className="flex flex-1 min-h-0">
             {/* Content */}
-            <div className={`flex-1 overflow-auto p-2 ${dropTarget === path ? 'ring-2 ring-inset ring-brand-500/60' : ''}`}
-              onScroll={onScroll}
+            <div ref={scroller} className={`flex-1 overflow-auto p-2 [overflow-anchor:none] ${dropTarget === path ? 'ring-2 ring-inset ring-brand-500/60' : ''}`}
               onClick={() => setSel({ selected: new Set(), anchor: null, focus: null })}
               onContextMenu={backgroundMenu}
               {...(path !== RECYCLE_BIN ? dropHandlers(path) : {})}>
@@ -657,63 +726,11 @@ export default function FileExplorerPage() {
                   <p>{searchResults ? `Nothing named like “${searchQuery}” here` : 'This folder is empty'}</p>
                   {searchResults && <button className="mt-2 text-xs text-brand-400 hover:underline" onClick={() => navigateRoute('/find', { state: { q: searchQuery } })}>Search inside files instead</button>}
                 </div>
-              ) : viewMode === 'list' ? (
-                <table className="w-full text-sm border-collapse table-fixed">
-                  <thead className="sticky top-0 bg-surface-950 z-10">
-                    <tr className="text-slate-500 text-xs border-b border-slate-700/50">
-                      {sortHeader('name', 'Name', 'text-left')}
-                      {sortHeader('modified', 'Modified', 'text-right w-32')}
-                      {sortHeader('type', 'Type', 'text-left w-20')}
-                      {sortHeader('size', 'Size', 'text-right w-24')}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {shown.map((entry) => (
-                      <tr key={entry.path} data-path={entry.path} draggable={renaming !== entry.path}
-                        onDragStart={(e) => dragStart(e, entry)}
-                        {...(entry.is_dir ? dropHandlers(entry.path) : {})}
-                        className={`cursor-default select-none ${dropTarget === entry.path ? 'bg-brand-600/30' : selected.has(entry.path) ? 'bg-brand-600/20 text-white' : 'hover:bg-slate-700/30 text-slate-300'} ${entry.hidden ? 'opacity-60' : ''} ${clipboard.mode === 'cut' && clipboard.paths.includes(entry.path) ? 'opacity-50' : ''}`}
-                        onClick={(e) => onItemClick(entry, e)} onDoubleClick={() => open(entry)} onContextMenu={(e) => itemMenu(e, entry)}>
-                        <td className="py-1 px-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            {entryIcon(entry)}
-                            {renaming === entry.path
-                              ? <RenameInput value={entry.name} onConfirm={confirmRename} onCancel={() => setRenaming(null)} />
-                              : <span className="truncate" title={searchResults ? entry.path : entry.name}>{entry.name}</span>}
-                            <CloudBadge cloud={entry.cloud} />
-                          </div>
-                          {searchResults && <div className="pl-6 text-[11px] text-slate-500 truncate">{parentOf(entry.path)}</div>}
-                        </td>
-                        <td className="py-1 px-2 text-right text-slate-500 text-xs" title={entry.modified}>{formatRelativeDate(entry.modified)}</td>
-                        <td className="py-1 px-2 text-slate-500 text-xs truncate">{entry.is_dir ? 'Folder' : (entry.extension || '').replace('.', '').toUpperCase() || 'File'}</td>
-                        <td className="py-1 px-2 text-right text-slate-500 text-xs">{entry.is_dir ? '' : formatBytes(entry.size_bytes)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(128px,1fr))] gap-2 p-1">
-                  {shown.map((entry) => (
-                    <div key={entry.path} data-path={entry.path} draggable={renaming !== entry.path}
-                      onDragStart={(e) => dragStart(e, entry)} {...(entry.is_dir ? dropHandlers(entry.path) : {})}
-                      className={`flex flex-col items-center gap-1 p-2 rounded-lg select-none text-center transition-colors ${
-                        dropTarget === entry.path ? 'bg-brand-600/30' : selected.has(entry.path) ? 'bg-brand-600/25 ring-1 ring-brand-500' : 'hover:bg-slate-700/40'} ${entry.hidden ? 'opacity-60' : ''}`}
-                      onClick={(e) => onItemClick(entry, e)} onDoubleClick={() => open(entry)} onContextMenu={(e) => itemMenu(e, entry)}>
-                      <div className="h-24 w-full flex items-center justify-center overflow-hidden rounded bg-slate-800/40">
-                        {thumbs[entry.path]
-                          ? <img loading="lazy" alt="" className="max-h-24 max-w-full object-contain" src={mediaUrl('/view/thumb', thumbs[entry.path], { w: 192 })}
-                              onError={() => setThumbs((t) => ({ ...t, [entry.path]: null }))} />
-                          : <span className="scale-[2.5]">{entryIcon(entry)}</span>}
-                      </div>
-                      {renaming === entry.path
-                        ? <RenameInput value={entry.name} onConfirm={confirmRename} onCancel={() => setRenaming(null)} />
-                        : <span className="text-xs text-slate-300 line-clamp-2 leading-tight w-full break-all" title={entry.name}>{entry.name}</span>}
-                      <span className="flex items-center gap-1 text-[11px] text-slate-600"><CloudBadge cloud={entry.cloud} />{!entry.is_dir && formatBytes(entry.size_bytes)}</span>
-                    </div>
-                  ))}
-                </div>
+                <EntryList ref={listRef} scroller={scroller} items={displayEntries} view={viewMode} header={listHeader}
+                  renderRow={renderRow} renderTile={renderTile} resetKey={searchResults ?? listing.path} onRange={onRange}
+                  pinned={renaming ? paths.indexOf(renaming) : -1} />
               )}
-              {limit < displayEntries.length && <p className="py-3 text-center text-xs text-slate-500">Showing {limit.toLocaleString()} of {displayEntries.length.toLocaleString()} · scroll for more</p>}
             </div>
             {propsPath && <PropertiesPanel path={propsPath} onClose={() => setPropsPath(null)} />}
           </div>

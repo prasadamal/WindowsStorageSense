@@ -125,3 +125,30 @@ def test_quick_transfer_requires_token(fake_windows):
         assert len(info["token"]) >= 16
     finally:
         qt.stop_share()
+
+
+def test_folder_listing_arrives_unchanged(client, fake_windows):
+    """The list is sent as ready-made JSON, so what arrives must be exactly the listing."""
+    folder = fake_windows.documents
+    for name in ("b.txt", "Übersicht “neu”.pdf", "വീട് bill.jpg", "clip.ts", "tool.exe", "no extension"):
+        write(folder / name, b"12345")
+    (folder / "Zoo").mkdir()
+    r = client.get("/explorer/list", params={"path": str(folder)}, headers=AUTH)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/json"
+    assert r.json() == main.fe.list_directory(str(folder))
+    entries = {e["name"]: e for e in r.json()["entries"]}
+    assert r.json()["entries"][0]["name"] == "Zoo" and r.json()["total"] == 7
+    assert entries["Zoo"]["icon"] == "folder" and entries["Zoo"]["size_bytes"] == 0
+    assert entries["b.txt"]["size_bytes"] == 5 and entries["b.txt"]["modified"]
+    icons = {n: e["icon"] for n, e in entries.items()}
+    assert (icons["clip.ts"], icons["tool.exe"], icons["no extension"]) == ("video", "exe", "file")
+
+    assert client.get("/explorer/list", params={"path": str(folder / "gone")}, headers=AUTH).status_code == 404
+    assert client.get("/explorer/list", params={"path": str(folder / "b.txt")}, headers=AUTH).status_code == 400
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs a Windows file name")
+def test_listing_survives_a_broken_file_name(client, fake_windows):
+    write(fake_windows.documents / "half \ud83d emoji.txt")  # NTFS allows half a character pair
+    r = client.get("/explorer/list", params={"path": str(fake_windows.documents)}, headers=AUTH)
+    assert r.status_code == 200 and len(r.json()["entries"]) == 1

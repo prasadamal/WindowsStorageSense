@@ -16,10 +16,12 @@ export function sortEntries(entries, key = 'name', dir = 'asc') {
     if (key === 'type') return e.is_dir ? '' : (e.extension || '');
     return e.name;
   };
+  // ISO dates sort correctly as plain text, which is much faster than names.
+  const compare = key === 'modified' ? (a, b) => (a < b ? -1 : a > b ? 1 : 0) : (a, b) => collator.compare(a, b);
   return [...entries].sort((a, b) => {
     if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
     const va = value(a), vb = value(b);
-    let c = typeof va === 'number' ? va - vb : collator.compare(String(va), String(vb));
+    let c = typeof va === 'number' ? va - vb : compare(va, vb);
     if (c === 0 && key !== 'name') c = collator.compare(a.name, b.name);
     return c * sign;
   });
@@ -58,6 +60,65 @@ export function arrowSelect(paths, selected, anchor, focus, step, shift) {
     return { ...r, focus: target };
   }
   return { selected: new Set([target]), anchor: target, focus: target };
+}
+
+// The selected paths in list order (leaving out any that are not in the list).
+export function selectedInOrder(paths, selected) {
+  if (!selected.size) return [];
+  if (selected.size === 1) {
+    const [only] = selected;
+    return paths.includes(only) ? [only] : [];
+  }
+  return paths.filter((p) => selected.has(p));
+}
+
+// ---------------------------------------------------------------------------
+// Drawing only what is on screen. A "line" is one row of the details view or
+// one row of tiles in the picture view; every line is `size` pixels high.
+// ---------------------------------------------------------------------------
+const STEP = 8; // the range moves in steps, so most small scrolls redraw nothing
+
+// The lines to draw: the ones on screen plus some either side. `offset` is how
+// far the first line has been scrolled past the top edge (negative: not yet).
+export function visibleLines({ offset, viewport, size, count, extra = 16 }) {
+  const first = Math.floor(offset / size) - extra;
+  const last = Math.ceil((offset + viewport) / size) + extra;
+  const end = Math.min(count, Math.max(0, Math.ceil(last / STEP) * STEP));
+  const start = Math.min(end, Math.max(0, Math.floor(first / STEP) * STEP));
+  return { start, end };
+}
+
+// The same range as a list of pieces: line numbers to draw and { gap } blocks
+// that stand in for `gap` lines. A pinned line (the one being renamed) is drawn
+// wherever it is, so scrolling away does not lose what was typed.
+export function linePieces({ start, end, count, pinned = -1 }) {
+  const to = Math.min(end, count);
+  const from = Math.max(0, Math.min(start, count - (end - start)));
+  const lines = [];
+  for (let i = from; i < to; i++) lines.push(i);
+  if (pinned >= 0 && pinned < count) {
+    if (pinned < from) lines.unshift(pinned);
+    else if (pinned >= to) lines.push(pinned);
+  }
+  const pieces = [];
+  let next = 0;
+  for (const line of lines) {
+    if (line > next) pieces.push({ gap: line - next, before: line });
+    pieces.push(line);
+    next = line + 1;
+  }
+  if (count > next) pieces.push({ gap: count - next, before: count });
+  return pieces;
+}
+
+// How far to scroll so that `line` is in view. `lead` is the space above the
+// first line, `cover` the height of the column titles that stay on top.
+export function scrollForLine({ line, scrollTop, viewport, size, lead = 0, cover = 0, block = 'nearest' }) {
+  const top = lead + line * size;
+  if (block === 'center') return Math.max(0, top - cover - (viewport - cover - size) / 2);
+  if (top < scrollTop + cover) return Math.max(0, top - cover);
+  if (top + size > scrollTop + viewport) return top + size - viewport;
+  return scrollTop;
 }
 
 // ---------------------------------------------------------------------------
