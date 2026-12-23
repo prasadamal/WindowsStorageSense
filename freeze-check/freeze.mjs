@@ -21,7 +21,7 @@ async function start(folder = 'C:\\files\\small') {
   fs.rmSync(path.join(process.env.APPDATA, 'WindowsStorageSense'), { recursive: true, force: true });
   const data = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'data-'));
   app = spawn(exe, ['--remote-debugging-port=9333'], { env: { ...process.env, APP_DATA_DIR: data }, stdio: 'ignore' });
-  p = await connect('app://viewer');
+  p = await connect('app://viewer'); await sleep(1500);
   await p.run((q) => { localStorage.setItem('onboarding_complete', 'true');
     localStorage.setItem('adukku.files.tabs', JSON.stringify([{ id: 't', path: q }])); localStorage.setItem('adukku.files.active', '"t"'); }, folder);
   await p.send('Page.reload'); await sleep(2500);
