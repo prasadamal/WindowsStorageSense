@@ -226,6 +226,28 @@ def test_long_reading_shows_and_stops(client, fake_windows, monkeypatch):
     assert not [k for k in work.lanes.busy() if "analyzer" in k or k == drives.volume_of(str(fake_windows.documents))]
 
 
+def test_big_jobs_on_a_drive_do_not_make_a_click_on_it_wait(client, fake_windows, monkeypatch):
+    write(fake_windows.documents / "cv.docx")
+    over = threading.Event()
+
+    def endless(*a, **kw):
+        while not over.is_set():
+            work.check("still going")
+            time.sleep(0.02)
+        return []
+    monkeypatch.setattr(main.da, "get_largest_files", endless)
+    monkeypatch.setattr(work, "GRACE", 0.3)
+    try:
+        for _ in range(work.LANE_WIDTH + 4):
+            assert client.post("/analyzer/largest-files", headers=WINDOW,
+                               json={"root_paths": [str(fake_windows.documents)]}).status_code == 202
+        time.sleep(0.4)
+        r = quick(client, "/explorer/list", params={"path": str(fake_windows.documents)})
+        assert r.status_code == 200 and [e["name"] for e in r.json()["entries"]] == ["cv.docx"]
+    finally:
+        over.set()
+
+
 def test_reading_nobody_asks_about_any_more_ends(client, dead, monkeypatch):
     monkeypatch.setattr(work, "FORGOTTEN", 0.2)
     w = open_dead(client, dead).json()["adukku_work"]["id"]

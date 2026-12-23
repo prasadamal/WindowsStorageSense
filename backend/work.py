@@ -6,8 +6,8 @@ thread waiting for a minute or more, so 40 clicks on one were enough to stop
 the whole app, "Settings" and "Is it alive?" included. Now:
 
 * Every request runs on a thread of its own, in a lane for the drive it is
-  about. A lane holds a few at a time; the rest of that lane queue, and other
-  lanes never notice.
+  about. A lane holds a few stuck ones at a time; the rest of that lane queue,
+  and other lanes never notice. Long work that is getting on takes no place.
 * A request that takes longer than a second is answered at once with "still
   working" and an id. The window asks how it is going, shows it, and can stop
   it. No connection is held open meanwhile (Chromium allows only six).
@@ -126,6 +126,11 @@ class Work:
         return self.result
 
     # -- how it is going ---------------------------------------------------
+    def getting_on(self) -> bool:
+        """Long work that shows life: it is not stuck on its drive."""
+        now = time.monotonic()
+        return self.started is not None and now - self.started > GRACE and now - self.beat < GRACE
+
     @property
     def state(self) -> str:
         if self.over.is_set():
@@ -339,37 +344,57 @@ threads = _Threads()
 
 
 class _Lanes:
+    """A few at a time per drive, so a stuck one cannot collect threads without end.
+
+    Long work that is getting on (a search through the whole disk) does not take
+    a place: only what is stuck, or has just begun, does. So a few big jobs on a
+    drive never make a click on the same drive wait."""
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._busy: dict[str, int] = {}
+        self._running: dict[str, set[Work]] = {}
         self._queue: dict[str, list[tuple[Work, Callable[[], Any]]]] = {}
 
     def add(self, w: Work, run: Callable[[], Any]) -> None:
         with self._lock:
-            if self._busy.get(w.lane, 0) >= w.width:
-                self._queue.setdefault(w.lane, []).append((w, run))
-                return
-            self._busy[w.lane] = self._busy.get(w.lane, 0) + 1
-        self._start(w, run)
+            self._queue.setdefault(w.lane, []).append((w, run))
+        self.push(w.lane)
 
-    def _start(self, w: Work, run: Callable[[], Any]) -> None:
-        threads.run(lambda: self._lane(w, run))
+    def push(self, lane: str) -> None:
+        """Start everything in the queue there is a place for."""
+        while True:
+            with self._lock:
+                following = self._next(lane)
+            if following is None:
+                return
+            threads.run(functools.partial(self._lane, *following))
+
+    def _next(self, lane: str) -> Optional[tuple[Work, Callable[[], Any]]]:
+        """Take the next one from the queue, if there is a place. Called with the lock held."""
+        line, running = self._queue.get(lane, []), self._running.get(lane, set())
+        while line and line[0][0].over.is_set():                # stopped while it waited
+            line.pop(0)
+        if not line:
+            self._queue.pop(lane, None)
+            return None
+        width = line[0][0].width
+        if len(running) >= 4 * width or sum(not r.getting_on() for r in running) >= width:
+            return None
+        self._running.setdefault(lane, set()).add(line[0][0])
+        return line.pop(0)
 
     def _lane(self, w: Work, run: Callable[[], Any]) -> None:
         lane = w.lane
         while True:
             self._do(w, run)
             with self._lock:
-                line = self._queue.get(lane, [])
-                while line and line[0][0].over.is_set():        # stopped while it waited
-                    line.pop(0)
-                if not line:
-                    self._queue.pop(lane, None)
-                    self._busy[lane] -= 1
-                    if not self._busy[lane]:
-                        del self._busy[lane]
+                self._running[lane].discard(w)
+                following = self._next(lane)
+                if following is None:
+                    if not self._running[lane]:
+                        del self._running[lane]
                     return
-                w, run = line.pop(0)
+            w, run = following
 
     @staticmethod
     def _do(w: Work, run: Callable[[], Any]) -> None:
@@ -391,7 +416,7 @@ class _Lanes:
 
     def busy(self) -> dict[str, int]:
         with self._lock:
-            return dict(self._busy)
+            return {lane: len(running) for lane, running in self._running.items()}
 
 
 lanes = _Lanes()
@@ -548,16 +573,19 @@ async def carry_out(w: Work, run: Callable[[], Any], media: bool = False) -> Any
         # <img> cannot show "still working", so a drive that is stuck ends it early
         # (at once when the drive is already known to be stuck).
         while not await _wait(w, GRACE):
+            lanes.push(w.lane)
             late = _overdue(w, 0)
             if late:
                 w.give_up(late)
         return w.answer()
     if patient.get():
         if not await _wait(w, GRACE):
+            lanes.push(w.lane)
             _keep(w)
             return JSONResponse({"adukku_work": w.public()}, status_code=202)
         return w.answer()
     while not await _wait(w, 1.0):          # other callers simply wait, but not for a dead drive
+        lanes.push(w.lane)
         w.asked_about = time.monotonic()
         late = _overdue(w, GIVE_UP)
         if late:
@@ -572,6 +600,7 @@ async def call(fn: Callable, *args, label: str = "Working", path: str = "", medi
              width=LANE_WIDTH)
     lanes.add(w, lambda: fn(*args))
     while not await _wait(w, 1.0):
+        lanes.push(w.lane)
         late = _overdue(w, 0 if media else GIVE_UP)
         if late:
             w.give_up(late)
@@ -635,6 +664,7 @@ async def progress(work_id: str):
     if late:
         w.give_up(late)
     if not w.over.is_set():
+        lanes.push(w.lane)                  # what ran when this one queued may be getting on by now
         return JSONResponse({"adukku_work": w.public()}, status_code=202)
     w.delivered = time.monotonic()
     return w.answer()
