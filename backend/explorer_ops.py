@@ -275,6 +275,10 @@ class Cancelled(Exception):
     pass
 
 
+class DriveGone(Exception):
+    """The disk was pulled out, or the share went away, in the middle of the job."""
+
+
 @dataclass
 class TransferJob:
     id: int
@@ -403,11 +407,23 @@ class TransferJob:
                         if not self._resolve_clash(s, d, merge):
                             continue
                     self._copy_file(s, d)
-            except Cancelled:
+            except (Cancelled, DriveGone):
                 raise
             except Exception as exc:  # noqa: BLE001
+                self._stop_if_gone(exc, s, d)
                 self.errors.append(f"{s}: {exc}")
         shutil.copystat(src, dst)
+
+    def _stop_if_gone(self, exc: Exception, *paths: str) -> None:
+        """A pulled USB disk fails every file that is left: say it once and stop."""
+        if not isinstance(exc, OSError):
+            return
+        for volume in dict.fromkeys(drives.volume_of(p) for p in paths):
+            if not os.path.exists(drives.root_of(volume)):
+                left = self.total_files - self.done_files
+                raise DriveGone(f"Drive {volume} is no longer there. {left:,} file{'s were' if left != 1 else ' was'} "
+                                f"not finished. One half copy may be left on it, with a name that ends in {PART}."
+                                ) from exc
 
     def _resolve_clash(self, src: str, dst: str, merge: bool) -> bool:
         """Inside a merge: True to go ahead (old item recycled), False to skip."""
@@ -444,9 +460,10 @@ class TransferJob:
                 try:
                     self._one(item, sizes[item["src"]])
                     self._note.item()
-                except Cancelled:
+                except (Cancelled, DriveGone):
                     raise
                 except Exception as exc:  # noqa: BLE001
+                    self._stop_if_gone(exc, item["src"], self.destination)
                     self.errors.append(f"{item['src']}: {exc}")
             self.state = "done"
         except Cancelled:

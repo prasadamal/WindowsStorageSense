@@ -81,7 +81,8 @@ export function TransfersPanel({ onFinished, wake = 0 }) {
             {active && j.silent_drives?.length > 0
               ? <p className="mt-0.5 text-amber-300">{silentText(j.silent_drives)}. It goes on when the drive is back, or press Stop.</p>
               : active && j.current && <p className="mt-0.5 truncate text-slate-500">{j.current}</p>}
-            {!active && (j.error_count > 0 || j.skipped_count > 0 || j.replaced.length > 0) && (
+            {j.state === 'failed' && j.errors.length > 0 && <p className="mt-0.5 text-amber-300">{j.errors[j.errors.length - 1]}</p>}
+            {!active && j.state !== 'failed' && (j.error_count > 0 || j.skipped_count > 0 || j.replaced.length > 0) && (
               <details className="mt-1 text-slate-400">
                 <summary className="cursor-pointer">
                   {[j.error_count && `${j.error_count} not done`, j.skipped_count && `${j.skipped_count} skipped`,

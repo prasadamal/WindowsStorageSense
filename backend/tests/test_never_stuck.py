@@ -345,6 +345,23 @@ def test_a_crash_in_the_middle_of_a_move_is_reported_and_cleaned(client, fake_wi
     assert unfinished.found() == []
 
 
+def test_a_pulled_disk_ends_the_copy_with_one_message(fake_windows, db, monkeypatch):
+    for i in range(300):
+        write(fake_windows.downloads / "many" / f"{i}.bin", b"x" * 10)
+    gone = fake_windows.c / "gone"
+    real = ops.TransferJob._copy_file
+
+    def pulled(self, src, dst):
+        if self.done_files == 5:
+            raise OSError("The device is not ready")
+        real(self, src, dst)
+    monkeypatch.setattr(ops.TransferJob, "_copy_file", pulled)
+    monkeypatch.setattr(ops.drives, "root_of", lambda v: str(gone))
+    job = ops.start_transfer([str(fake_windows.downloads / "many")], str(fake_windows.documents), "copy", wait=True)
+    assert job["state"] == "failed" and len(job["errors"]) == 1
+    assert "no longer there" in job["errors"][0] and "295 files were not finished" in job["errors"][0]
+
+
 def test_only_adukkus_own_half_copies_are_removed(fake_windows, db):
     mine = write(fake_windows.documents / "thesis.docx")
     assert unfinished._remove_part(str(mine)) and mine.exists()

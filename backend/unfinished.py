@@ -120,9 +120,11 @@ def _remove_part(path: str) -> bool:
 def _describe(info: dict) -> str:
     total, done = info.get("total"), info["done"]
     what = f"Adukku stopped in the middle of this: {info['label']}."
-    if total:
+    if total == 1:
+        what += " It was not finished." if not done else ""
+    elif total:
         what += (f" {done} of {total} {'was' if done == 1 else 'were'} finished."
-                 if done else f" None of the {total} {'was' if total == 1 else 'were'} finished.")
+                 if done else f" None of the {total} were finished.")
     elif done:
         what += f" {done} {'was' if done == 1 else 'were'} finished."
     return what + " " + (info.get("safe") or "Please check before you do it again.")

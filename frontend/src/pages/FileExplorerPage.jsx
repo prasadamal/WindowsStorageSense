@@ -21,7 +21,7 @@ import { mediaUrl } from '../viewers/shared';
 import { silentText } from '../work/workUtils.mjs';
 import {
   RECYCLE_BIN, sortEntries, nextSort, clickSelect, arrowSelect, historyPush, historyGo, newTab, tabTitle,
-  parentOf, dropMode, canDrop, wantsThumbnail, selectedInOrder,
+  parentOf, dropMode, canDrop, wantsThumbnail, selectedInOrder, pathCrumbs,
 } from '../files/explorerUtils.mjs';
 import EntryList from '../files/EntryList';
 import { TransfersPanel, ConflictDialog, PropertiesPanel, RecycleBinView } from '../files/panels';
@@ -555,7 +555,8 @@ export default function FileExplorerPage() {
   }); // re-bound each render so handlers see current state
 
   // ---- render helpers ------------------------------------------------------------------------
-  const crumbs = listing.breadcrumbs || [];
+  const waiting = Boolean(slow) && listing.path !== path; // the rows on hand are still those of the folder before
+  const crumbs = waiting ? pathCrumbs(path) : listing.breadcrumbs || [];
   const selBytes = useMemo(
     () => (selected.size ? displayEntries.reduce((a, e) => (selected.has(e.path) ? a + (e.size_bytes || 0) : a), 0) : 0),
     [displayEntries, selected],
@@ -730,7 +731,7 @@ export default function FileExplorerPage() {
               onClick={() => setSel({ selected: new Set(), anchor: null, focus: null })}
               onContextMenu={backgroundMenu}
               {...(path !== RECYCLE_BIN ? dropHandlers(path) : {})}>
-              {path === RECYCLE_BIN ? <RecycleBinView onRestored={refreshUndo} /> : loading && (!listing.entries.length || (slow && listing.path !== path)) ? (
+              {path === RECYCLE_BIN ? <RecycleBinView onRestored={refreshUndo} /> : loading && (!listing.entries.length || waiting) ? (
                 <div className="flex flex-col items-center justify-center gap-3 h-40 text-sm text-slate-400" role="status">
                   <RefreshCw className="w-5 h-5 animate-spin text-slate-500" />
                   {slow && <p>{slow.silent_drives?.length ? `${silentText(slow.silent_drives)}. You can go to another folder, or press Stop below.` : 'Still opening this folder…'}</p>}
@@ -754,7 +755,7 @@ export default function FileExplorerPage() {
 
           {/* Status bar */}
           <div className="flex items-center gap-3 px-4 py-1 border-t border-slate-700/50 text-xs text-slate-500 flex-shrink-0">
-            {path !== RECYCLE_BIN && <span>{displayEntries.length.toLocaleString()} item{displayEntries.length === 1 ? '' : 's'}{searchResults ? ` found` : ''}</span>}
+            {path !== RECYCLE_BIN && !waiting && <span>{displayEntries.length.toLocaleString()} item{displayEntries.length === 1 ? '' : 's'}{searchResults ? ` found` : ''}</span>}
             {!showHidden && listing.hidden_count > 0 && path !== RECYCLE_BIN && <button className="hover:text-slate-300" onClick={() => setShowHidden(true)}>+{listing.hidden_count} hidden</button>}
             {selected.size > 0 && <span>{selected.size} selected{selBytes ? ` · ${formatBytes(selBytes)}` : ''}</span>}
             {notice && <span className="ml-auto text-slate-400 truncate" role="status">{notice}</span>}

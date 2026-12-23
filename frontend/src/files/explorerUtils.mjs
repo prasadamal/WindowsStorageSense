@@ -192,6 +192,19 @@ export function canDrop(sources, destination) {
   return sources.some((s) => norm(parentOf(s)) !== norm(destination));
 }
 
+/** The address bar for a folder that has not answered yet, worked out from its name alone. */
+export function pathCrumbs(path) {
+  const root = path.match(/^(\\\\[^\\]+\\[^\\]+|[A-Za-z]:)\\?/);
+  if (!root) return [];
+  let at = root[1] + '\\';
+  const crumbs = [{ name: at, path: at }];
+  for (const name of path.slice(root[0].length).split('\\').filter(Boolean)) {
+    at += (at.endsWith('\\') ? '' : '\\') + name;
+    crumbs.push({ name, path: at });
+  }
+  return crumbs;
+}
+
 // ---------------------------------------------------------------------------
 // Transfers
 // ---------------------------------------------------------------------------
