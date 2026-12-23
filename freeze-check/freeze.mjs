@@ -159,7 +159,13 @@ if (group === 'proc') {
     const t = Date.now(); let dialog = '';
     for (let i = 0; i < 12 && !dialog; i++) { ps('click', String(app.pid)); await sleep(3000); dialog = ps('dialog', String(app.pid)); }
     const seen = Date.now() - t; let back = null;
-    if (dialog) { console.log(`PIC ${version}-page-hangs ${ps('shot')}`); ps('enter', String(app.pid)); const u = Date.now(); await sleep(1500); p = await connect('app://viewer'); await helpers(); if ((await shows(HOME, 30000)) !== null) back = Date.now() - u; }
+    if (dialog) { console.log(`PIC ${version}-page-hangs ${ps('shot')}`); ps('reload', String(app.pid)); const u = Date.now();
+      while (back === null && Date.now() - u < 40000) {
+        await sleep(700); const q = await within(connect('app://viewer'), 4000); if (!q) continue;
+        p = q; if ((await within(p.run(() => document.readyState), 1500)) !== 'complete') { p.close(); continue; }
+        await helpers(); if ((await shows(HOME, 3000)) !== null) back = Date.now() - u;
+      }
+      console.log(`PIC ${version}-page-reloaded ${ps('shot')}`); }
     say('the window page hangs', { askedAfterMs: dialog ? seen : 'never', dialog, backAfterReloadMs: back });
   });
   await step('page crashes', async () => {

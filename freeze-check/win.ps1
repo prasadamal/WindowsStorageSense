@@ -28,7 +28,7 @@ switch ($what) {
   'hung' { if ($main) { [W]::IsHungAppWindow($main) } }
   'click' { if ($main) { $r = New-Object W+R; [void][W]::GetWindowRect($main, [ref]$r); [void][W]::SetForegroundWindow($main); [void][W]::SetCursorPos(($r.L + $r.Rr) / 2, ($r.T + $r.B) / 2); [W]::mouse_event(2, 0, 0, 0, 0); [W]::mouse_event(4, 0, 0, 0, 0) } }
   'dialog' { if ($box) { 'dialog: ' + [W]::Txt($box) } }
-  'enter' { if ($box) { [void][W]::SetForegroundWindow($box); Start-Sleep -Milliseconds 300; [Windows.Forms.SendKeys]::SendWait('{ENTER}') } }
+'reload' { if ($box) { $r = New-Object W+R; [void][W]::GetWindowRect($box, [ref]$r); [void][W]::SetCursorPos($r.L + 0.725 * ($r.Rr - $r.L), $r.T + 0.87 * ($r.B - $r.T)); Start-Sleep -Milliseconds 200; [W]::mouse_event(2, 0, 0, 0, 0); [W]::mouse_event(4, 0, 0, 0, 0) } }
   'shot' {
     $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height
     $g = [Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0, 0, 0, 0, $i.Size)
