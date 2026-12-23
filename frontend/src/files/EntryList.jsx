@@ -98,7 +98,8 @@ function EntryList({ scroller, items, view, header, renderRow, renderTile, pinne
   if (grid) {
     return (
       <div ref={body} className={GRID}>
-        {pieces.map((piece) => (typeof piece === 'object'
+        {/* One flat list, so a tile keeps its place on the page while the lines around it change. */}
+        {pieces.flatMap((piece) => (typeof piece === 'object'
           ? <div key={`gap-${piece.before === count ? 'end' : piece.before === Math.floor(pinned / per) ? 'pin' : 'top'}`}
               aria-hidden="true" style={{ gridColumn: '1 / -1', height: piece.gap * size - TILE_GAP }} />
           : items.slice(piece * per, (piece + 1) * per).map((entry) => renderTile(entry, fixed ? { height: TILE } : undefined))))}
