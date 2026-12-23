@@ -58,6 +58,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/**/*.test.js",
       "public/**/*"
     ],
     "extraResources": [

@@ -10,6 +10,8 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+import work
+from file_explorer import safe_move
 from trash import trash_paths
 
 
@@ -115,7 +117,9 @@ def organize_downloads(dry_run: bool = False) -> dict:
     except OSError as e:
         return {"success": False, "error": str(e)}
 
-    for entry in entries:
+    if not dry_run:
+        work.expect(sum(e.is_file(follow_symlinks=False) for e in entries))
+    for i, entry in enumerate(entries):
         if not entry.is_file(follow_symlinks=False):
             continue
         ext = Path(entry.name).suffix.lower()
@@ -130,11 +134,15 @@ def organize_downloads(dry_run: bool = False) -> dict:
         operations.append({"from": entry.path, "to": target})
         if dry_run:
             continue
+        if work.stopping():
+            errors.append(work.left_message(sum(e.is_file(follow_symlinks=False) for e in entries[i:])))
+            break
         try:
             os.makedirs(dest_dir, exist_ok=True)
-            shutil.move(entry.path, target)
+            safe_move(entry.path, target)
             moved += 1
-        except (OSError, shutil.Error) as e:
+            work.item_done()
+        except (OSError, shutil.Error, work.Cancelled) as e:
             errors.append(f"{entry.name}: {e}")
 
     return {

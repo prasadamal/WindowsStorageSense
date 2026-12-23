@@ -1,5 +1,29 @@
 import { create } from 'zustand';
 import api from '../api';
+import useWork from '../work/workStore';
+
+/** A scan runs in the background: show it in the bar, with Stop, until it ends. */
+function showScan(sessionId) {
+  const { put, remove } = useWork.getState();
+  const id = `scan-${sessionId}`;
+  const began = Date.now();
+  let info = { id, label: 'Scanning your drives', state: 'running', changes: false, can_stop: true,
+    stop: () => { info.state = 'stopping'; put(info); api.post(`/scan/${sessionId}/stop`).catch(() => {}); } };
+  let missed = 0;
+  const look = async () => {
+    let status = 'running';
+    try {
+      const { data } = await api.get(`/scan/${sessionId}/status`);
+      status = data.status;
+      info = { ...info, found: data.files_found, silent_drives: data.silent_drives };
+      missed = 0;
+    } catch { missed += 1; }
+    if (status !== 'running' || missed > 20) { remove(id); return; }
+    put({ ...info, seconds: (Date.now() - began) / 1000 });
+    setTimeout(look, 1500);
+  };
+  look();
+}
 
 const useStore = create((set, get) => ({
   // Session / scan
@@ -53,6 +77,7 @@ const useStore = create((set, get) => ({
       const res = await api.post('/scan/start', { drive_paths: drivePaths });
       const sessionId = res.data.session_id;
       set({ sessionId });
+      showScan(sessionId);
       return sessionId;
     } catch {
       set({ isScanning: false });
@@ -65,7 +90,7 @@ const useStore = create((set, get) => ({
       const res = await api.get(`/scan/${sessionId}/status`);
       const { status, files_found } = res.data;
       set({ scanStatus: status });
-      if (status === 'complete') {
+      if (status !== 'running') {
         set({ isScanning: false });
       }
       return res.data;

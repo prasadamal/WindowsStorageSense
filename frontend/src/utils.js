@@ -71,9 +71,18 @@ export function reportDeleteResult(toast, data, { noun = 'item' } = {}) {
   const removed = typeof data?.deleted === 'number'
     ? data.deleted
     : (data?.deleted_count ?? data?.count ?? (Array.isArray(data?.deleted) ? data.deleted.length : 0));
-  const skipped = data?.skipped || [];
+  const skipped = [...(data?.skipped || [])];
   const errors = (data?.errors || []).filter((e) => !skipped.includes(e));
   const plural = (n) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  // "Stopped: 12 not done" is a sentence about the whole job, not one item.
+  const about = [...skipped, ...errors].filter((e) => String(e).startsWith('Stopped:'));
+  if (about.length) {
+    toast.warning(about[0], 8000);
+    for (const l of [skipped, errors]) {
+      const left = l.filter((e) => !about.includes(e));
+      l.splice(0, l.length, ...left);
+    }
+  }
 
   if (removed > 0) toast.success(`Moved ${plural(removed)} to the Recycle Bin`);
   if (skipped.length) {

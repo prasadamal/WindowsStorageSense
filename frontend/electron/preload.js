@@ -41,6 +41,16 @@ contextBridge.exposeInMainWorld('electron', {
       return () => ipcRenderer.removeListener('update-state', listener);
     },
   },
+  /** The background process: is it there, and start it again */
+  backend: {
+    get: () => ipcRenderer.invoke('backend-get'),
+    restart: () => ipcRenderer.invoke('backend-restart'),
+    onState: (callback) => {
+      const listener = (_, st) => callback(st);
+      ipcRenderer.on('backend-state', listener);
+      return () => ipcRenderer.removeListener('backend-state', listener);
+    },
+  },
   /** Base URL of the local FastAPI backend */
   getApiUrl: ()           => ipcRenderer.invoke('api-url'),
 

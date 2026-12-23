@@ -17,6 +17,7 @@ import { formatBytes } from '../utils';
 import { useToast } from '../components/Toast';
 import { Skeleton } from '../components/Skeleton';
 import { mediaUrl } from '../viewers/shared';
+import { silentText } from '../work/workUtils.mjs';
 import { ComingUpRow, useComingUp, useComingUpActions } from './ComingUpPage';
 import { Bell } from 'lucide-react';
 import { formatDate, formatSize } from '../find/findUtils.mjs';
@@ -138,7 +139,7 @@ export default function HomePage() {
   const scan = async () => {
     setScanning(true);
     try {
-      const paths = (data?.drives || []).map((d) => d.path);
+      const paths = (data?.drives || []).filter((d) => !d.not_answering).map((d) => d.path);
       const sid = await startScan(paths);
       timer.current = setInterval(async () => {
         const st = await pollScanStatus(sid);
@@ -162,6 +163,7 @@ export default function HomePage() {
   const coming = useComingUp(90);
   const comingActions = useComingUpActions(coming.reload);
   const sys = (data?.drives || [])[0];
+  const silent = (data?.drives || []).filter((d) => d.not_answering).map((d) => d.path.replace(/\\$/, ''));
   const search_ = data?.search;
 
   return (
@@ -190,6 +192,12 @@ export default function HomePage() {
 
       {error && <div role="alert" className="rounded-lg border border-rose-800 p-3 text-sm text-rose-200">{error.message}</div>}
       {!data && !error && <div className="space-y-3"><Skeleton className="h-32 w-full rounded-2xl" /><Skeleton className="h-56 w-full rounded-2xl" /></div>}
+
+      {silent.length > 0 && (
+        <p role="status" className="rounded-lg border border-amber-700/50 bg-amber-900/20 p-3 text-sm text-amber-200">
+          {silentText(silent)}. {silent.length === 1 ? 'It' : 'They'} may be asleep, unplugged or off the network. Nothing on {silent.length === 1 ? 'it' : 'them'} is shown or scanned until {silent.length === 1 ? 'it is' : 'they are'} back.
+        </p>
+      )}
 
       {data && !data.has_data && (
         <section className="card text-sm text-slate-300">

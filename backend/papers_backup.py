@@ -28,8 +28,9 @@ from pydantic import BaseModel, Field
 import archive_engine as ae
 import database
 import safety
+import work
 
-router = APIRouter(prefix="/backup")
+router = APIRouter(prefix="/backup", route_class=work.WorkRoute)
 META_KEY = "papers_backup_last"
 MIN_PASSWORD = 8
 DEFAULT_COLLECTIONS = ("Tax", "IDs & Certificates", "Insurance", "Money & Bank", "Home & Property",
@@ -101,6 +102,7 @@ class BackupRequest(BaseModel):
 
 
 @router.get("/papers")
+@work.reads("Looking at your papers")
 def info():
     from scanner import list_drives
     removable = [{"root": d["path"], "label": d.get("label") or d["path"], "free": d.get("free_bytes")}
@@ -111,6 +113,7 @@ def info():
 
 
 @router.post("/papers")
+@work.reads("Starting the backup")
 def start(req: BackupRequest):
     problem = password_problem(req.password)
     if problem:

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Optional
 
 from safety import app_data_dir
+import drives
 from tools import IS_WINDOWS, no_window_flags, require_tool
 
 logger = logging.getLogger("storageSense.media")
@@ -642,7 +643,15 @@ class StreamProcess:
 # Thumbnails and cover art
 # ---------------------------------------------------------------------------
 
-_thumb_lock = threading.Semaphore(3)
+# Three at a time per drive, so that films on a drive that is stuck do not keep
+# the pictures of every other drive waiting.
+_thumb_locks: dict[str, threading.Semaphore] = {}
+_thumb_locks_lock = threading.Lock()
+
+
+def _thumb_lock(path: str) -> threading.Semaphore:
+    with _thumb_locks_lock:
+        return _thumb_locks.setdefault(drives.volume_of(path), threading.Semaphore(3))
 
 
 def video_thumbnail(path: str, t: float, width: int = 320) -> bytes:
@@ -659,7 +668,7 @@ def video_thumbnail(path: str, t: float, width: int = 320) -> bytes:
     if info["video"][0]["hdr"] and has_filter("zscale") and has_filter("tonemap"):
         vf.insert(0, _tonemap_chain())
     vf.append("format=yuvj420p")
-    with _thumb_lock:
+    with _thumb_lock(path):
         r = _run([require_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin",
                   "-skip_frame", "nokey", "-ss", f"{max(0.0, t):.3f}", "-i", path,
                   "-map", f"0:{info['video'][0]['index']}", "-frames:v", "1",

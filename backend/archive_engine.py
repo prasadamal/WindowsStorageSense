@@ -26,8 +26,10 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+import unfinished
+import work
 from safety import app_data_dir, check_destination, normalize
-from tools import IS_WINDOWS, no_window_flags, require_tool
+from tools import IS_WINDOWS, end_with_app, no_window_flags, require_tool
 
 OVERWRITE_FLAGS = {"rename": "-aou", "skip": "-aos", "overwrite": "-aoa"}
 CREATE_FORMATS = {"zip": "zip", "7z": "7z", "tar": "tar"}
@@ -204,6 +206,15 @@ class Job:
             stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
             creationflags=no_window_flags(),
         )
+        end_with_app(self._proc)
+        # What to say if Adukku is closed half-way. Testing changes nothing, so it leaves no note.
+        self._note = None
+        if kind == "create":
+            self._note = unfinished.Note(f"making the archive {self.result.get('archive', '')}", safe=(
+                "The archive is not complete, so delete it and make it again. Your files were only read."))
+        elif kind == "extract":
+            self._note = unfinished.Note(f"unpacking an archive to {self.result.get('dest', '')}", safe=(
+                "That folder may be missing files or hold a cut-off one. The archive itself was only read."))
         if data is not None:
             # A password is a few bytes, far below a pipe's buffer: this never blocks.
             try:
@@ -237,6 +248,7 @@ class Job:
         if m:
             self.result["folders"] = int(m.group(1))
         if self._cancel:
+            self._after_cancel()
             self.status = "cancelled"
         elif code in (0, 1):
             self.status = "done"
@@ -249,6 +261,21 @@ class Job:
             self.error = str(err)
             self.needs_password = err.needs_password
         self.finished = time.time()
+        if self._note is not None:
+            self._note.close()
+
+    def _after_cancel(self) -> None:
+        """Say what a stopped job leaves behind; a half-made archive is removed (its
+        name was new, so nothing else can have been in it)."""
+        if self.kind == "extract":
+            self.error = "Stopped. The folder holds what was unpacked so far; the last file may be cut off."
+        elif self.kind == "create" and self.result.get("archive"):
+            try:
+                os.remove(self.result["archive"])
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self.error = "Stopped. The unfinished archive is still there; delete it."
 
     def cancel(self) -> None:
         self._cancel = True
@@ -272,6 +299,15 @@ def _register(job: Job) -> Job:
         for jid in [j.id for j in _jobs.values() if j.finished and j.finished < cutoff]:
             _jobs.pop(jid, None)
     return job
+
+
+def busy() -> list[str]:
+    with _jobs_lock:
+        return [{"create": "Making an archive", "extract": "Unpacking an archive"}[j.kind]
+                for j in _jobs.values() if j.status == "running" and j.kind in ("create", "extract")]
+
+
+work.background_jobs.append(busy)
 
 
 def get_job(job_id: str) -> Optional[Job]:

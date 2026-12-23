@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import work
 from database import get_connection
 from trash import path_size, trash_paths
 
@@ -166,7 +167,7 @@ def _newest_mtime(path: str) -> float:
     except OSError:
         return time.time()
     if os.path.isdir(path) and not os.path.islink(path):
-        for root, dirs, files in os.walk(path):
+        for root, dirs, files in work.walk(path):
             for name in files + dirs:
                 try:
                     newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
@@ -305,6 +306,9 @@ def delete_junk_categories(category_ids: list[str], dry_run: bool = False) -> di
     breakdown: list[dict] = []
 
     for cat in cats:
+        if work.stopping():
+            skipped.append(f"{cat.label}: stopped before this one")
+            continue
         info = _describe(cat, elevated)
         if not cat.deletable:
             skipped.append(f"{cat.label}: {cat.note}")

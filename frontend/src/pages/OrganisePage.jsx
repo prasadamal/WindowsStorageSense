@@ -581,7 +581,7 @@ export default function OrganisePage() {
           <div className="mt-3 h-2 rounded bg-slate-800"><div className="h-2 rounded bg-brand-500 transition-all" style={{ width: progressPercent(status) + '%' }} /></div>
           <p className="mt-2 text-xs text-slate-400">{status.done || 0} of {status.total || 0} · moved {status.moved || 0}{status.recycled ? ` · recycled ${status.recycled}` : ''}{status.skipped ? ` · skipped ${status.skipped}` : ''}{status.failed ? ` · failed ${status.failed}` : ''}</p>
           {status.current && <p className="truncate text-[11px] text-slate-500">{status.current}</p>}
-          {status.running && <button type="button" className="btn-ghost mt-3 text-xs" onClick={() => api.post('/organiser/cancel')}>Stop after this file</button>}
+          {status.running && <button type="button" className="btn-ghost mt-3 text-xs" onClick={() => api.post('/organiser/cancel')}>Stop</button>}
           {status.relocated > 0 && <p className="mt-2 text-xs text-emerald-300">{status.relocated} Windows folder{status.relocated === 1 ? '' : 's'} now live on your files drive. Restart open apps (or the PC) so they notice.</p>}
           {status.kept_both > 0 && <p className="mt-2 text-xs text-amber-300">{status.kept_both} files were in use: they were copied, and the originals were kept.</p>}
           {status.errors?.length > 0 && <ul className="mt-2 list-disc pl-5 text-xs text-rose-300">{status.errors.slice(0, 5).map((e) => <li key={e}>{e}</li>)}</ul>}
@@ -605,7 +605,7 @@ export default function OrganisePage() {
           <ul className="divide-y divide-slate-700/40 rounded-xl border border-slate-700/40 text-sm">
             {runs.map((r) => (
               <li key={r.id} className="flex items-center gap-3 px-3 py-2">
-                <span className="flex-1 text-slate-300">{new Date(r.created * 1000).toLocaleString()} · moved {r.moved || 0}{r.recycled ? ` · recycled ${r.recycled}` : ''}{r.failed ? ` · ${r.failed} failed` : ''}{r.undone ? ' · undone' : ''}</span>
+                <span className="flex-1 text-slate-300">{new Date(r.created * 1000).toLocaleString()} · moved {r.moved || 0}{r.recycled ? ` · recycled ${r.recycled}` : ''}{r.failed ? ` · ${r.failed} failed` : ''}{r.status === 'interrupted' ? ' · cut off before the end' : ''}{r.undone ? ' · undone' : ''}</span>
                 {!r.undone && (r.moved || 0) > 0 && (
                   <button type="button" className="btn-ghost flex items-center gap-1 border border-slate-700 px-2 py-1 text-xs" onClick={() => undo(r.id)}><RotateCcw className="h-3 w-3" /> Undo</button>
                 )}

@@ -87,14 +87,15 @@ async function check() {
   return snapshot();
 }
 
-function setup({ getWindow, trusted }) {
+function setup({ getWindow, trusted, mayQuit = async () => true }) {
   windowRef = getWindow;
   isTrusted = trusted;
 
   ipcMain.handle('update-get', (e) => (isTrusted(e) ? snapshot() : null));
   ipcMain.handle('update-check', (e) => (isTrusted(e) ? check() : null));
-  ipcMain.handle('update-install', (e) => {
+  ipcMain.handle('update-install', async (e) => {
     if (!isTrusted(e) || state.status !== 'ready' || !updater) return false;
+    if (!(await mayQuit())) return false;       // a copy or move is still going
     setImmediate(() => updater.quitAndInstall(false, true));
     return true;
   });

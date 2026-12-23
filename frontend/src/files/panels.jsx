@@ -3,6 +3,7 @@ import { Pause, Play, X, RotateCcw, Cloud, Lock, ExternalLink } from 'lucide-rea
 import api from '../api';
 import { formatBytes } from '../utils';
 import { transferTitle, percent, timeLeft, conflictQuestion } from './explorerUtils.mjs';
+import { silentText } from '../work/workUtils.mjs';
 
 // ---------------------------------------------------------------------------
 // Copy / move progress (bottom of the file browser)
@@ -31,7 +32,7 @@ export function TransfersPanel({ onFinished, wake = 0 }) {
           if (ended && before !== j.state && (before || j.finished >= mountedAt.current)) onFinished?.(j);
           seen.current.set(j.id, j.state);
         }
-        const active = list.some((j) => ['preparing', 'running', 'paused'].includes(j.state));
+        const active = list.some((j) => ['preparing', 'running', 'paused', 'cancelling'].includes(j.state));
         timer = setTimeout(poll, active ? 500 : 2000);
       } catch {
         timer = setTimeout(poll, 3000);
@@ -50,7 +51,7 @@ export function TransfersPanel({ onFinished, wake = 0 }) {
   return (
     <div className="border-t border-slate-700/60 bg-slate-900/80 px-4 py-2 space-y-2 max-h-56 overflow-auto" aria-label="Copy and move progress">
       {visible.map((j) => {
-        const active = ['preparing', 'running', 'paused'].includes(j.state);
+        const active = ['preparing', 'running', 'paused', 'cancelling'].includes(j.state);
         return (
           <div key={j.id} className="text-xs text-slate-300">
             <div className="flex items-center gap-2">
@@ -61,10 +62,10 @@ export function TransfersPanel({ onFinished, wake = 0 }) {
                     {formatBytes(j.done_bytes)} of {formatBytes(j.total_bytes)}
                     {j.state === 'running' && j.bytes_per_second ? ` · ${formatBytes(j.bytes_per_second)}/s · ${timeLeft(j.seconds_left)}` : ''}
                   </span>
-                  {j.state === 'paused'
+                  {j.state === 'cancelling' ? null : j.state === 'paused'
                     ? <button className="btn-ghost p-1" title="Resume" onClick={() => control(j.id, 'resume')}><Play className="w-3.5 h-3.5" /></button>
                     : <button className="btn-ghost p-1" title="Pause" onClick={() => control(j.id, 'pause')}><Pause className="w-3.5 h-3.5" /></button>}
-                  <button className="btn-ghost p-1 text-red-400" title="Stop" onClick={() => control(j.id, 'cancel')}><X className="w-3.5 h-3.5" /></button>
+                  <button className="btn-ghost p-1 text-red-400" title="Stop" disabled={j.state === 'cancelling'} onClick={() => control(j.id, 'cancel')}><X className="w-3.5 h-3.5" /></button>
                 </>
               )}
               {!active && (
@@ -76,8 +77,12 @@ export function TransfersPanel({ onFinished, wake = 0 }) {
                 <div className={`h-full ${j.state === 'paused' ? 'bg-amber-500' : 'bg-brand-500'}`} style={{ width: percent(j) + '%' }} />
               </div>
             )}
-            {active && j.current && <p className="mt-0.5 truncate text-slate-500">{j.current}</p>}
-            {!active && (j.error_count > 0 || j.skipped_count > 0 || j.replaced.length > 0) && (
+            {active && j.state === 'cancelling' && <p className="mt-0.5 text-slate-400">Stopping. What was already copied or moved stays there.</p>}
+            {active && j.silent_drives?.length > 0
+              ? <p className="mt-0.5 text-amber-300">{silentText(j.silent_drives)}. It goes on when the drive is back, or press Stop.</p>
+              : active && j.current && <p className="mt-0.5 truncate text-slate-500">{j.current}</p>}
+            {j.state === 'failed' && j.errors.length > 0 && <p className="mt-0.5 text-amber-300">{j.errors[j.errors.length - 1]}</p>}
+            {!active && j.state !== 'failed' && (j.error_count > 0 || j.skipped_count > 0 || j.replaced.length > 0) && (
               <details className="mt-1 text-slate-400">
                 <summary className="cursor-pointer">
                   {[j.error_count && `${j.error_count} not done`, j.skipped_count && `${j.skipped_count} skipped`,
