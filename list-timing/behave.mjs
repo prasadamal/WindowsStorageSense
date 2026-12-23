@@ -27,7 +27,7 @@ await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `
     status: () => [...document.querySelectorAll('span')].map((s) => s.textContent).filter((t) => /item|selected/.test(t) && t.length < 60).join(' | '),
     at: (n) => { const r = T.rows().find((x) => T.name(x) === n)?.getBoundingClientRect(); return r && [r.left + 60, r.top + r.height / 2]; },
   };` });
-await p.send('Page.navigate', { url: 'http://localhost:3000/index.html#/explorer' });
+await p.send('Page.navigate', { url: 'http://localhost:3000/index.html?check=1#/explorer' });
 await p.until(() => window.T && T.rows().length > 3);
 const clickOn = async (name, mod = 0) => { const at = await p.run((n) => T.at(n), name); if (!at) throw new Error(`not on the page: ${name}`); await p.click(at[0], at[1], mod); await p.run(() => T.frame()); };
 const shot = async (name) => { const r = await p.send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(`${out}/${which}-${name}.png`, Buffer.from(r.result.data, 'base64')); };

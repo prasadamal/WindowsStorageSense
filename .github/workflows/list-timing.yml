@@ -108,3 +108,39 @@ jobs:
           import sys,base64,io; from PIL import Image
           b=io.BytesIO(); Image.open(sys.argv[1]).convert('RGB').save(b,'JPEG',quality=60); print('PIC',sys.argv[1],base64.b64encode(b.getvalue()).decode())" $f; done
           exit $status
+
+  time:
+    if: contains(github.event.head_commit.message, '[time]')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    env:
+      OLD_RUN: '50952482103'   # main at 4be05d3
+      NEW_RUN: '@@NEW@@'       # claude/faster-file-list
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - run: speed-test\build.cmd
+        shell: cmd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: Adukku-installer, run-id: '${{ env.OLD_RUN }}', github-token: '${{ github.token }}', path: old }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: Adukku-installer, run-id: '${{ env.NEW_RUN }}', github-token: '${{ github.token }}', path: new }
+      - name: Install both and time them
+        shell: pwsh
+        run: |
+          $exe = @{}
+          foreach ($v in 'old', 'new') {
+            $setup = Get-ChildItem $v -Recurse -Filter '*Setup*.exe' | Select-Object -First 1
+            # Installing the second one removes the first, so keep a copy of each.
+            $dir = Join-Path $env:RUNNER_TEMP 'Adukku'
+            Start-Process $setup.FullName -ArgumentList '/S', "/D=$dir" -Wait
+            Copy-Item $dir "$dir-$v" -Recurse; $exe[$v] = "$dir-$v\Adukku.exe"
+            Get-FileHash "$dir-$v\resources\app.asar" | Format-List | Out-Host
+          }
+          ./list-timing/measure.ps1 -Old $exe.old -New $exe.new
