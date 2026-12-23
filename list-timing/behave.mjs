@@ -129,6 +129,14 @@ check('pictures: 40 random jumps covered and in order', !s.miss && s.order, JSON
 await p.run(async () => { T.box().scrollTop = 0; await T.frame(); });
 await p.until(() => T.seen().some((r) => r.querySelector('img')?.naturalWidth > 0)); check('pictures: previews appear', true);
 await shot('big-pictures');
+await p.run(async () => { T.box().scrollTop = 175 * 3000; await T.frame(); });
+s = await p.run(async () => { const keep = T.seen()[14], n = T.name(keep); T.box().scrollTop += 700; await T.frame(); T.box().scrollTop += 700; await T.frame(); return T.rows().find((r) => T.name(r) === n) === keep; });
+check('pictures: a tile is kept, not rebuilt, while scrolling past it', s);
+const tile = await p.run(() => T.name(T.seen()[8])); await clickOn(tile); await p.key('F2');
+await p.until(() => document.activeElement.getAttribute('aria-label') === 'New name'); await p.send('Input.insertText', { text: 'Half typed' });
+s = await p.run(async () => { const at = T.box().scrollTop, v = []; for (const y of [0, T.box().scrollHeight, at]) { T.box().scrollTop = y; await T.frame(); v.push(document.activeElement.value, T.covered()); } return v; });
+check('pictures: a half-typed name survives scrolling away and back', s.every((v) => v === true || v?.startsWith('Half typed')), s.join(' / '));
+await p.key('Escape'); await p.run(async () => { T.box().scrollTop = 0; await T.frame(); });
 await clickOn('File 7 report.pdf'); for (let i = 0; i < 40; i++) await p.key('ArrowDown');
 s = await p.run(async () => { await T.frame(); return T.seen().filter((r) => r.className.includes('ring-1')).map(T.name); });
 check('pictures: 40 x arrow keeps the selected tile on screen', s.length === 1 && s[0].startsWith('File 47 '), s.join());
