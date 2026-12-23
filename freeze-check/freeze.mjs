@@ -94,8 +94,8 @@ if (group === 'net') {
     for (let i = 1; i <= 8; i++) { await p.run((f) => window.go(f), `Z:\\d${i}`); await sleep(400); }
     await sleep(3500);
     const said = await text(); await shot('dead-drive');
-    await p.run((f) => window.go(f), HOME);
-    const ms = await shows(HOME, 100000);
+    await p.run((f) => window.go(f), 'C:\\files\\other');
+    const ms = await shows('C:\\files\\other', 100000);
     say('8 clicks on a dead network drive, then a folder on C', { folderOnCShownMs: ms ?? 'not within 100 s', health: health.stop(), windowSaid: said });
     await p.run(() => { location.hash = '#/home'; }); await sleep(6000); say('Home with a dead drive', { windowSaid: (await text()).slice(0, 4) }); await shot('dead-drive-home');
     freeze(false); await p.run(() => { location.hash = '#/explorer'; }); await sleep(1500); await helpers();
@@ -125,7 +125,7 @@ if (group === 'net') {
   });
   await shareBack();
   await step('film from a dead drive', async () => {
-    const r = await ask('/view/info?path=' + encodeURIComponent('Z:\\video\\clip.mp4')); note('info', r.status, JSON.stringify(r.data).slice(0, 300));
+    const r = await ask('/view/info?p=' + encodeURIComponent('Z:\\video\\clip.mp4')); note('info', r.status, JSON.stringify(r.data).slice(0, 300));
     const signed = r.data?.signed;
     if (!signed) { say('film', { problem: 'no signed address: ' + JSON.stringify(r.data).slice(0, 200) }); return; }
     freeze(true); await sleep(300);
@@ -169,6 +169,7 @@ if (group === 'proc') {
 }
 
 const disk = (...lines) => { const f = path.join(process.env.RUNNER_TEMP, 'dp.txt'); fs.writeFileSync(f, lines.join('\r\n')); const r = spawnSync('diskpart', ['/s', f], { encoding: 'utf8' }); note('diskpart', r.status, r.stdout.trim().split('\n').pop()); return r.status; };
+const diskLater = (...lines) => new Promise((ok) => { const f = path.join(process.env.RUNNER_TEMP, 'dp.txt'); fs.writeFileSync(f, lines.join('\r\n')); spawn('diskpart', ['/s', f], { stdio: 'ignore' }).on('exit', ok); });
 if (group === 'disk') {
   const vhd = path.join(process.env.RUNNER_TEMP, 'usb.vhd'); const sel = `select vdisk file="${vhd}"`;
   disk(`create vdisk file="${vhd}" maximum=9000 type=expandable`, 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=USB', 'assign letter=V'); await sleep(2000);
@@ -195,15 +196,17 @@ if (group === 'disk') {
     let busy = true; while (busy && Date.now() - t < 30000) { await sleep(100); busy = (await ask('/work')).data.changing?.length > 0; }
     say('Stop in the middle of a 3 GB move', { stoppedAfterMs: busy ? 'not within 30 s' : Date.now() - t, left: tree('V:\\to'), originalWhole: fs.existsSync('C:\\big\\film.mkv') && fs.statSync('C:\\big\\film.mkv').size === size });
   });
+  py("import os\nd='C:\\\\pics'\nos.makedirs(d,exist_ok=True)\nfor i in range(20000):\n  with open(f'{d}\\\\{i}.bin','wb') as f: f.write(b'x'*20000)");
   await step('usb pulled', async () => {
-    const job = await ask('/explorer/transfer', { body: { paths: ['C:\\big\\film.mkv'], destination: 'V:\\to', mode: 'copy' }, work: true }); await half('V:\\to');
+    const job = await ask('/explorer/transfer', { body: { paths: ['C:\\pics'], destination: 'V:\\to', mode: 'copy' }, work: true });
+    for (let i = 0; i < 400; i++) { try { if (fs.readdirSync('V:\\to\\pics').length > 200) break; } catch { /* */ } await sleep(20); }
     const health = sample(() => ask('/health', { cap: 60000 })); const here_ = sample(() => list(HOME, { cap: 60000 }));
-    disk(sel, 'detach vdisk'); note('gone', !fs.existsSync('V:\\'));
+    await diskLater(sel, 'detach vdisk'); note('gone', await within(new Promise((ok) => fs.access('V:\\', (e) => ok(Boolean(e)))), 3000, 'no answer'));
     await p.run((f) => window.go(f), 'V:\\in'); await sleep(4000); const said = await text(); await shot('usb');
     await p.run((f) => window.go(f), 'C:\\files\\other'); const ms = await shows('C:\\files\\other', 60000);
     const all = await ask('/explorer/transfers');
     say('a disk is pulled in the middle of a copy', { folderOnCShownMs: ms, health: health.stop(), folderOnC: here_.stop(), windowSaid: said, job: JSON.stringify(all.data).slice(0, 500), started: job.status });
-    disk(sel, 'attach vdisk'); await sleep(2000); say('the pulled disk is back', { left: tree('V:\\to') });
+    disk(sel, 'attach vdisk'); await sleep(2000); say('the pulled disk is back', { copied: (() => { const n = fs.readdirSync('V:\\to\\pics'); return { files: n.length, unfinished: n.filter((x) => x.endsWith('part')).length }; })() });
   });
   disk(sel, 'detach vdisk');
 }
