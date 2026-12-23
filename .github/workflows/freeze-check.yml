@@ -38,10 +38,10 @@ jobs:
       fail-fast: false
       matrix:
         version: [new]
-        group: [proc]
+        group: [net, proc, disk, busy]
     env:
       OLD_RUN: '51258067074'   # main at 3a25318
-      NEW_RUN: '51297408105'   # claude/never-freeze
+      NEW_RUN: '51302031484'   # claude/never-freeze
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
