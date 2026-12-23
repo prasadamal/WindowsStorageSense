@@ -101,7 +101,7 @@ jobs:
           for n in ('small-details','small-pictures','big-details','big-pictures'):
               if not all(os.path.exists(f'out/{v}-{n}.png') for v in ('old','new')): print(n,'missing'); continue
               a,b=(Image.open(f'out/{v}-{n}.png').convert('RGB') for v in ('old','new'))
-              box=ImageChops.difference(a,b).getbbox() if a.size==b.size else 'size'
+              d=ImageChops.difference(a,b); box=(d.getbbox(), 'largest colour step', max(x[1] for x in d.getextrema())) if d.getbbox() else None
               print('look', n, 'identical' if box is None else f'differs in {box}')
           PY
           for f in out/*big*.png out/new-small*.png; do python -c "
@@ -119,7 +119,7 @@ jobs:
         machine: [1, 2]
     env:
       OLD_RUN: '50952482103'   # main at 4be05d3
-      NEW_RUN: '@@NEW@@'       # claude/faster-file-list
+      NEW_RUN: '51256399718'       # claude/faster-file-list
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
