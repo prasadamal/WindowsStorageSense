@@ -2,8 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $t = 'D:\t'; if (-not (Test-Path 'D:\')) { $t = 'C:\t' }
 $flag = Join-Path $env:RUNNER_TEMP 'frozen'
-New-Item -ItemType Directory -Force "$t\share\photos", "$t\share\video", 'C:\files\small', 'C:\links' | Out-Null
-1..60 | ForEach-Object { Set-Content "$t\share\photos\a$_.txt" ('x' * 2000); Set-Content "C:\files\small\b$_.txt" 'hello' }
+New-Item -ItemType Directory -Force "$t\share\photos", "$t\share\video", 'C:\files\small', 'C:\files\other', 'C:\links' | Out-Null
+1..60 | ForEach-Object { Set-Content "$t\share\photos\a$_.txt" ('x' * 2000); Set-Content "C:\files\small\b$_.txt" 'hello'; Set-Content "C:\files\other\c$_.txt" 'hello' }
 New-SmbShare -Name dead -Path "$t\share" -FullAccess Everyone | Out-Null
 Start-Process python -ArgumentList (Join-Path $PSScriptRoot 'smbproxy.py'), $flag -WindowStyle Hidden
 Start-Sleep 2
