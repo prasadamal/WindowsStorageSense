@@ -81,12 +81,25 @@ if (cmd === 'scroll') {
       last = t;
       if (t - start >= 6000) {
         const v = [...gaps].sort((a, b) => a - b), refresh = v[Math.floor(v.length / 4)];
-        done({ frames: gaps.length, medianMs: v[Math.floor(v.length / 2)], quarterMs: refresh, p99Ms: v[Math.floor((v.length - 1) * 0.99)], worstMs: v[v.length - 1], gaps: gaps.map((g) => +g.toFixed(1)), reachedPx: el.scrollTop, wantedPx: 60000, framesShortOfRows: behind, rowsDrawn: document.querySelectorAll('tr[data-path]').length, hidden: document.hidden });
+        done({ frames: gaps.length, medianMs: v[Math.floor(v.length / 2)], quarterMs: refresh, p99Ms: v[Math.floor((v.length - 1) * 0.99)], worstMs: v[v.length - 1], slowGaps: gaps.filter((g) => g > v[Math.floor(v.length / 2)] * 1.5).map((g) => +g.toFixed(1)), reachedPx: el.scrollTop, wantedPx: 60000, framesShortOfRows: behind, rowsDrawn: document.querySelectorAll('tr[data-path]').length, hidden: document.hidden });
         return;
       }
       const want = (t - start) / 1000 * 10000; el.scrollTop = want;
       if (el.scrollTop < want - 50) behind++;
       requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }));
+}
+if (cmd === 'end') {   // keep asking for the bottom of the list for 20 seconds
+  out = await run(() => new Promise((done) => {
+    let el = document.querySelector('tr[data-path]'); while (el && !/auto|scroll/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
+    const t0 = performance.now(); let worst = 0, last = t0;
+    const step = () => {
+      const t = performance.now(); worst = Math.max(worst, t - last); last = t;
+      const rows = document.querySelectorAll('tr[data-path]').length;
+      if (t - t0 > 20000 || rows >= 100000) { done({ seconds: (t - t0) / 1000, rowsReached: rows, worstFrameMs: worst }); return; }
+      el.scrollTop = el.scrollHeight; requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   }));

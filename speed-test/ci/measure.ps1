@@ -33,7 +33,11 @@ function Keep($name, $kind, $how, $data) {
     Write-Host ($r | ConvertTo-Json -Compress -Depth 6)
 }
 function Try-Step($what, [scriptblock]$do) { try { & $do } catch { Write-Host "::warning::${what}: $_"; Keep $what 'failed' "$_" $null; Shot "failed-$($rows.Count)" } }
-function Watch($title, $key) { (& $watch $title $key 0.36 0.45 0.60 0.80 | Out-String) | ConvertFrom-Json }
+function Watch($title, $key, $shot = '') {
+    $a = @($title, $key, '0.36', '0.45', '0.60', '0.80'); if ($shot) { $a += (Join-Path $env:RUNNER_TEMP "$shot-first.bmp") }
+    (& $watch @a | Out-String) | ConvertFrom-Json
+}
+function Name($app, $kind, $s) { if ($s -eq 2) { "$app-$kind" } else { '' } }
 
 Write-Host '== Test disk and files'
 Disk "create vdisk file=`"$vhd`" maximum=1024 type=fixed", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=SPEED', 'assign letter=V'
@@ -58,7 +62,7 @@ function NativeWatched($s) {
     foreach ($kind in 'cold', 'warm') {
         if ($kind -eq 'cold') { Forget }
         $p = Start-Process $app '--root', 'V:' -PassThru
-        try { Start-Sleep 2; Keep 'native' $kind 'watched' (Watch 'File list speed test' 'f5'); if ($s -eq 1) { Shot "native-$kind" } } finally { $p.Kill(); $p.WaitForExit() }
+        try { Start-Sleep 2; Keep 'native' $kind 'watched' (Watch 'File list speed test' 'f5' (Name 'native' $kind $s)); if ($s -eq 2) { Shot "native-$kind-settled" } } finally { $p.Kill(); $p.WaitForExit() }
     }
 }
 $cdp = Join-Path $PSScriptRoot 'adukku.mjs'
@@ -68,11 +72,11 @@ function Adukku($s) {
     Forget; Keep 'adukku' 'cold' 'in-page timing' (Cdp open)
     Keep 'adukku' 'warm' 'in-page timing' (Cdp open)
     Keep 'adukku' 'warm' 'in-page timing' (Cdp open)
-    if ($s -le 2) { Watch 'Adukku' 'none' | Out-Null; Keep 'adukku' 'scroll' 'in-page timing' (Cdp scroll) }
+    if ($s -le 2) { Watch 'Adukku' 'none' | Out-Null; Keep 'adukku' 'scroll' 'in-page timing' (Cdp scroll); if ($s -eq 1) { Keep 'adukku' 'reach the end' 'in-page timing' (Cdp end) } }
     foreach ($kind in 'cold', 'warm') {
         if ($kind -eq 'cold') { Cdp parent | Out-Null; Forget }
         Cdp parent | Out-Null
-        Keep 'adukku' $kind 'watched' (Watch 'Adukku' 'enter'); if ($s -eq 1) { Shot "adukku-$kind" }
+        Keep 'adukku' $kind 'watched' (Watch 'Adukku' 'enter' (Name 'adukku' $kind $s)); if ($s -eq 2) { Shot "adukku-$kind-settled" }
     }
 }
 function CloseExplorer { $sh = New-Object -ComObject Shell.Application; foreach ($w in @($sh.Windows())) { try { $w.Quit() } catch {} }; Start-Sleep 1 }
@@ -81,7 +85,7 @@ function Explorer($s) {
         if ($kind -eq 'cold') { Forget }
         Start-Process explorer.exe "/select,`"$folder`""
         Start-Sleep 4
-        Keep 'explorer' $kind 'watched' (Watch 'SPEED (V:)' 'enter'); if ($s -eq 1) { Shot "explorer-$kind" }
+        Keep 'explorer' $kind 'watched' (Watch 'SPEED (V:)' 'enter' (Name 'explorer' $kind $s)); if ($s -eq 2) { Shot "explorer-$kind-settled" }
         CloseExplorer
     }
 }
@@ -90,6 +94,13 @@ if ($AdukkuExe) {
     $ad = Start-Process $AdukkuExe '--remote-debugging-port=9333' -PassThru
     Try-Step 'adukku' { Cdp parent | Out-Null; Shot 'adukku-parent' }
     Start-Sleep 5
+}
+# Where Adukku's list request spends its time: its own listing function on its
+# own, then turning the answer into JSON. The rest is the web server layer.
+Try-Step 'listing' {
+    $py = "import sys,time,json; sys.path.insert(0,sys.argv[2]); import file_explorer as f`nfor i in range(3):`n a=time.perf_counter(); d=f.list_directory(sys.argv[1]); b=time.perf_counter(); s=json.dumps(d); c=time.perf_counter()`nprint(json.dumps({'listMs':round((b-a)*1000),'jsonMs':round((c-b)*1000),'jsonMB':round(len(s)/1e6,1)}))"
+    $f = Join-Path $env:RUNNER_TEMP 'listing.py'; Set-Content $f $py
+    Keep 'adukku' 'warm' 'listing code alone' ((python $f $folder (Join-Path (Split-Path $here) 'backend') | Out-String) | ConvertFrom-Json)
 }
 foreach ($s in 1..$Sessions) {
     Write-Host "== Session $s"
@@ -113,3 +124,17 @@ if ($p.ExitCode -or (Test-Path $folder)) { throw 'remove did not finish' }
 Write-Host 'only the app''s own files were removed'
 Disk "select vdisk file=`"$vhd`"", 'detach vdisk'
 $rows | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'results.json') -Encoding utf8
+
+# Copies of the app and the pictures in the log, so they can be checked from
+# anywhere the log can be read.
+$jpg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+$q = New-Object Drawing.Imaging.EncoderParameters 1
+$q.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]55)
+foreach ($f in @(Get-ChildItem $env:RUNNER_TEMP -Filter '*-first.bmp') + @(Get-ChildItem $out -Filter '*.png')) {
+    $i = [Drawing.Image]::FromFile($f.FullName); $i.Save((Join-Path $out "$($f.BaseName).jpg"), $jpg, $q); $i.Dispose()
+}
+foreach ($f in @(Get-Item $app) + @(Get-ChildItem $out -Filter '*.jpg')) {
+    $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+    for ($n = 0; $n -lt $b.Length; $n += 8000) { Write-Host "@@$($f.Name)|$($b.Substring($n, [Math]::Min(8000, $b.Length - $n)))" }
+}
+Get-FileHash $app | Format-List | Out-Host

@@ -137,7 +137,7 @@ HRESULT MakeGpu() {
     TRY(factory->CreateSwapChainForHwnd(g.d3d.Get(), g_list, &sd, nullptr, nullptr, &chain));
     TRY(chain.As(&g.chain));
     factory->MakeWindowAssociation(g_list, DXGI_MWA_NO_ALT_ENTER);
-    g.chain->SetMaximumFrameLatency(1);
+    g.chain->SetMaximumFrameLatency(2);                    // one frame in hand, as browsers keep
     g.wait = g.chain->GetFrameLatencyWaitableObject();
 
     if (!g.d2d) {
