@@ -24,7 +24,7 @@ function Press($id) { if (-not [W.U]::IsWindowEnabled([W.U]::GetDlgItem($win, $i
 function Until($what, [scriptblock]$ok, $s = 120) { for ($i = 0; $i -lt $s * 5; $i++) { if (& $ok) { return }; Start-Sleep -Milliseconds 200 }; Shot 'stuck'; throw "waited too long for $what. Status: $(Text 107)" }
 
 $p = Start-Process $app -PassThru
-Until 'the window' { $script:win = [W.U]::FindWindowW('FileListSpeedTest', $null); $win -ne 0 } 20
+Until 'the window' { $script:win = [W.U]::FindWindowW('FileListSpeedTest', 'File list speed test'); $win -ne 0 } 20
 Start-Sleep 1; Write-Host (Text 107); Shot 'app-1-start'
 Press 100; Start-Sleep 2; Write-Host (Text 107)
 Until 'the files' { (Text 107) -like '*are ready*' }
