@@ -276,16 +276,12 @@ def prune_old_sessions(keep: int = KEEP_SESSIONS) -> int:
     """Delete all but the newest *keep* completed sessions (and failed ones). Returns count removed."""
     conn = get_connection()
     try:
-        keep_ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM scan_sessions WHERE status='complete' ORDER BY id DESC LIMIT ?",
-            (keep,),
-        ).fetchall()]
-        running_ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM scan_sessions WHERE status='running'"
-        ).fetchall()]
-        protect = set(keep_ids) | set(running_ids)
-        old_ids = [r["id"] for r in conn.execute("SELECT id FROM scan_sessions").fetchall()
-                   if r["id"] not in protect]
+        # One read, not three: a scan that finished or started between separate reads was in
+        # none of the lists to keep, and its results were deleted.
+        sessions = conn.execute("SELECT id, status FROM scan_sessions ORDER BY id DESC").fetchall()
+        protect = set([r["id"] for r in sessions if r["status"] == "complete"][:keep])
+        protect.update(r["id"] for r in sessions if r["status"] == "running")
+        old_ids = [r["id"] for r in sessions if r["id"] not in protect]
         for sid in old_ids:
             conn.execute(
                 "DELETE FROM duplicate_files WHERE group_id IN "
