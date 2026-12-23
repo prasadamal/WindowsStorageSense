@@ -23,11 +23,12 @@ async function start(folder = 'C:\\files\\small') {
   app = spawn(exe, ['--remote-debugging-port=9333'], { env: { ...process.env, APP_DATA_DIR: data }, stdio: 'ignore' });
   p = await connect('app://viewer');
   await p.run((q) => { localStorage.setItem('onboarding_complete', 'true');
-    localStorage.setItem('adukku.files.tabs', JSON.stringify([{ id: 't', path: q }])); localStorage.setItem('adukku.files.active', '"t"'); location.hash = '#/explorer'; }, folder);
+    localStorage.setItem('adukku.files.tabs', JSON.stringify([{ id: 't', path: q }])); localStorage.setItem('adukku.files.active', '"t"'); }, folder);
   await p.send('Page.reload'); await sleep(2500);
+  await p.run(() => { location.hash = '#/explorer'; }); await sleep(800);
   await helpers();
   token = await p.run(() => window.electron.getApiToken());
-  if ((await shows(folder, 30000)) === null) throw new Error('first folder never showed');
+  if ((await shows(folder, 30000)) === null) throw new Error('first folder never showed: ' + (await p.run(() => location.href + ' ' + document.body.innerText.slice(0, 150))));
 }
 async function helpers() {
   await p.run(() => {
