@@ -69,7 +69,7 @@ export default function MediaOrganizerPage() {
       const res = await api.post('/media/preview', { scan_paths: scanPaths, categories: selCats });
       setPreview(res.data);
     } catch (err) {
-      setError(err.response?.data?.detail || 'Preview failed.');
+      setError(err.message || 'Preview failed.');
     } finally {
       setPreviewLoading(false);
     }
@@ -91,7 +91,7 @@ export default function MediaOrganizerPage() {
       setOrganizeResult(res.data);
       setPreview(null);
     } catch (err) {
-      setError(err.response?.data?.detail || 'Organization failed.');
+      setError(err.message || 'Organization failed.');
     } finally {
       setOrganizing(false);
     }
@@ -214,7 +214,7 @@ export default function MediaOrganizerPage() {
                 <p className="text-sm font-medium text-white">{cat}</p>
                 <p className="text-xs text-green-400 mt-1">✓ {info.moved} moved</p>
                 {info.skipped > 0 && <p className="text-xs text-slate-500">⏭ {info.skipped} skipped</p>}
-                {info.errors.length > 0 && <p className="text-xs text-red-400">✗ {info.errors.length} errors</p>}
+                {info.errors.length > 0 && <p className="text-xs text-red-400">✗ {info.errors.length} errors: {info.errors[info.errors.length - 1]}</p>}
                 <p className="text-xs text-slate-500 mt-1 truncate">{info.destination}</p>
               </div>
             ))}

@@ -42,6 +42,10 @@ export default function OnboardingPage() {
             clearInterval(poll);
             localStorage.setItem('onboarding_complete', 'true');
             setOnboardingComplete(true);
+          } else if (res.data.status !== 'running') {
+            // Stopped, or it failed: back to the button, so a drive can be left out.
+            clearInterval(poll);
+            setScanning(false);
           }
         } catch {}
       }, 1500);
@@ -101,7 +105,7 @@ export default function OnboardingPage() {
                   <div className="flex-1 min-w-0">
                     <div className="font-medium text-white">{drive.label || drive.path}</div>
                     <div className="text-xs text-slate-400">
-                      {formatBytes(drive.free_bytes)} free of {formatBytes(drive.total_bytes)}
+                      {drive.not_answering ? 'Not answering right now' : `${formatBytes(drive.free_bytes)} free of ${formatBytes(drive.total_bytes)}`}
                       {drive.drive_type !== 'Unknown' && ` · ${drive.drive_type}`}
                     </div>
                     <div className="mt-1.5 progress-bar">

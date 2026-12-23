@@ -31,7 +31,7 @@ function DriveCard({ drive }) {
           <div className={`text-xs ${typeColor}`}>{drive.drive_type || 'Unknown'}</div>
         </div>
         <div className="text-right flex-shrink-0">
-          <div className="text-sm font-semibold text-white">{formatBytes(drive.free_bytes)} free</div>
+          <div className="text-sm font-semibold text-white">{drive.not_answering ? 'Not answering' : `${formatBytes(drive.free_bytes)} free`}</div>
           <div className="text-xs text-slate-500">of {formatBytes(drive.total_bytes)}</div>
         </div>
       </div>

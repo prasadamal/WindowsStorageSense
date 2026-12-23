@@ -118,6 +118,18 @@ def recycle_bin_restore(req: RestoreRequest):
     return recycle_bin.restore(req.ids)
 
 
+# -- what is it (asked by the window's own process, which never looks itself) -----
+
+@router.post("/what")
+@work.reads()
+def what(req: PathsRequest):
+    """'folder', 'file' or None (not there) for each path."""
+    def one(p: str):
+        work.check()
+        return "folder" if os.path.isdir(p) else "file" if os.path.lexists(p) else None
+    return {"what": [one(p) for p in req.paths[:1000]]}
+
+
 # -- properties ------------------------------------------------------------
 
 @router.get("/properties")

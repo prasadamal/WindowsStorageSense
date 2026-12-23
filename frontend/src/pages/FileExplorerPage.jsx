@@ -18,6 +18,7 @@ import {
 import api from '../api';
 import { formatBytes, formatRelativeDate } from '../utils';
 import { mediaUrl } from '../viewers/shared';
+import { silentText } from '../work/workUtils.mjs';
 import {
   RECYCLE_BIN, sortEntries, nextSort, clickSelect, arrowSelect, historyPush, historyGo, newTab, tabTitle,
   parentOf, dropMode, canDrop, wantsThumbnail, selectedInOrder,
@@ -119,6 +120,7 @@ export default function FileExplorerPage() {
 
   const [listing, setListing] = useState({ path: '', entries: [], breadcrumbs: [], hidden_count: 0 });
   const [loading, setLoading] = useState(false);
+  const [slow, setSlow] = useState(null); // how the folder is getting on, when it takes more than a second
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [reload, setReload] = useState(0);
@@ -217,8 +219,9 @@ export default function FileExplorerPage() {
     setSearchResults(null); setSearchQuery(''); setAddress(null);
     if (!path || path === RECYCLE_BIN) { setListing({ path, entries: [], breadcrumbs: [], hidden_count: 0 }); return; }
     let cancelled = false;
-    setLoading(true); setError('');
-    api.get('/explorer/list', { params: { path, show_hidden: showHidden } })
+    const leave = new AbortController(); // going somewhere else stops waiting for this folder
+    setLoading(true); setError(''); setSlow(null);
+    api.get('/explorer/list', { params: { path, show_hidden: showHidden }, signal: leave.signal, onSlow: (info) => { if (!cancelled) setSlow(info); } })
       .then((res) => {
         if (cancelled) return;
         setListing(res.data);
@@ -231,10 +234,10 @@ export default function FileExplorerPage() {
         });
         if (want) reveal.current = { path: want, block: 'center' };
       })
-      .catch((err) => { if (!cancelled) { setError(err.response?.data?.detail || 'Cannot open this location.'); setListing({ path, entries: [], breadcrumbs: [], hidden_count: 0 }); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
+      .catch((err) => { if (!cancelled) { setError(err.stopped ? 'Stopped. Press F5 to try this folder again.' : err.response?.data?.detail || err.message || 'Cannot open this location.'); setListing({ path, entries: [], breadcrumbs: [], hidden_count: 0 }); } })
+      .finally(() => { if (!cancelled) { setLoading(false); setSlow(null); } });
     refreshUndo();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; leave.abort(); };
   }, [path, showHidden, reload, refreshUndo]);
 
   const refresh = useCallback(() => setReload((n) => n + 1), []);
@@ -333,7 +336,10 @@ export default function FileExplorerPage() {
     if (!list.length || path === RECYCLE_BIN) return;
     const label = list.length === 1 ? `“${list[0].split(/[\\/]/).pop()}”` : `${list.length} items`;
     if (!window.confirm(`Move ${label} to the Recycle Bin? You can undo with Ctrl+Z.`)) return;
-    const res = await api.post('/explorer/delete', { paths: list });
+    let res;
+    try {
+      res = await api.post('/explorer/delete', { paths: list });
+    } catch (err) { setError(err.message); refresh(); return; }
     if (res.data.errors?.length) setError(`${res.data.errors.length} not removed: ${res.data.errors[0]}`);
     else setNotice(`${res.data.deleted.length} moved to the Recycle Bin · Ctrl+Z to undo`);
     refresh();
@@ -374,16 +380,21 @@ export default function FileExplorerPage() {
     refresh();
   };
 
+  const searching = useRef(null);
+  useEffect(() => () => searching.current?.abort(), [path]);
   const runSearch = async () => {
     if (!searchQuery.trim() || !path || path === RECYCLE_BIN) return;
+    searching.current?.abort();
+    const mine = searching.current = new AbortController();
     setLoading(true);
     try {
-      const res = await api.get('/explorer/search', { params: { root_path: path, query: searchQuery, limit: 500 } });
+      const res = await api.get('/explorer/search', { params: { root_path: path, query: searchQuery, limit: 500 }, signal: mine.signal });
       setSearchResults(res.data.results || []);
-    } catch {
-      setSearchResults([]);
+    } catch (err) {
+      if (mine.signal.aborted) return;
+      if (err.stopped) setNotice('Search stopped'); else { setSearchResults([]); setError(err.message); }
     } finally {
-      setLoading(false);
+      if (searching.current === mine) setLoading(false);
     }
   };
 
@@ -642,7 +653,8 @@ export default function FileExplorerPage() {
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 px-2 pt-3 mb-1">This PC</p>
           {drives.map((d) => sideItem(d.path, <HardDrive className="w-4 h-4 flex-shrink-0" />,
             `${d.label || 'Drive'} (${d.path.replace(/\\$/, '')})`, d.path,
-            <span className="text-[10px] text-slate-500">{formatBytes(d.free_bytes, 0)} free</span>))}
+            d.not_answering ? <span className="text-[10px] text-amber-400">not answering</span>
+              : <span className="text-[10px] text-slate-500">{formatBytes(d.free_bytes, 0)} free</span>))}
           <div className="pt-3">{sideItem('bin', <Recycle className="w-4 h-4 flex-shrink-0" />, 'Recycle Bin', RECYCLE_BIN)}</div>
         </aside>
 
@@ -718,8 +730,11 @@ export default function FileExplorerPage() {
               onClick={() => setSel({ selected: new Set(), anchor: null, focus: null })}
               onContextMenu={backgroundMenu}
               {...(path !== RECYCLE_BIN ? dropHandlers(path) : {})}>
-              {path === RECYCLE_BIN ? <RecycleBinView onRestored={refreshUndo} /> : loading && !listing.entries.length ? (
-                <div className="flex items-center justify-center h-40"><RefreshCw className="w-5 h-5 animate-spin text-slate-500" /></div>
+              {path === RECYCLE_BIN ? <RecycleBinView onRestored={refreshUndo} /> : loading && (!listing.entries.length || (slow && listing.path !== path)) ? (
+                <div className="flex flex-col items-center justify-center gap-3 h-40 text-sm text-slate-400" role="status">
+                  <RefreshCw className="w-5 h-5 animate-spin text-slate-500" />
+                  {slow && <p>{slow.silent_drives?.length ? `${silentText(slow.silent_drives)}. You can go to another folder, or press Stop below.` : 'Still opening this folder…'}</p>}
+                </div>
               ) : displayEntries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 text-slate-600">
                   <FolderOpen className="w-10 h-10 mb-2" />

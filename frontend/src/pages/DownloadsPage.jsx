@@ -17,7 +17,10 @@ export default function DownloadsPage() {
     try {
       const res = await api.get('/downloads');
       setData(res.data);
-    } catch {}
+    } catch (err) {
+      setData((d) => d || {});
+      toast.error(err.message);
+    }
     setLoading(false);
   };
 
