@@ -73,6 +73,6 @@ Files that are only in the cloud have a cloud mark; files set to "Always keep on
 ## What Files doesn't do yet
 
 - It can't browse phones connected by USB (MTP) or "This PC" special folders such as Control Panel.
-- On a very large folder (tens of thousands of items), the first view can take a moment; Adukku then shows the items in pages of 400 as you scroll.
+- A very large folder (100,000 items) can still take a second or two to open. Once it is open, the scroll bar covers all of it.
 - The names in "More Windows options" come from Windows. On a non-English Windows, a few actions that Adukku already offers itself may show up twice.
 - It has been tested in a browser and by the automatic Windows build, but not yet by a person on a real PC.

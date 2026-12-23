@@ -41,18 +41,30 @@ def cloud_state(attrs: int) -> str | None:
     return None
 
 
+def _iso(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp).isoformat()
+
+
 def _entry_dict(name: str, full: str, is_dir: bool, st, is_link: bool = False) -> dict:
-    attrs = getattr(st, "st_file_attributes", 0) if st is not None else 0
+    # Runs once per item, so 100,000 times for a very big folder: keep it lean.
+    if st is None:
+        attrs, size, modified, created = 0, 0, "", ""
+    else:
+        attrs = getattr(st, "st_file_attributes", 0)
+        size = 0 if is_dir else st.st_size
+        modified = _iso(st.st_mtime)
+        born = getattr(st, "st_birthtime", st.st_ctime)
+        created = modified if born == st.st_mtime else _iso(born)
     ext = "" if is_dir else os.path.splitext(name)[1].lower()
     return {
         "name": name,
         "path": full,
         "is_dir": is_dir,
-        "size_bytes": 0 if (is_dir or st is None) else st.st_size,
-        "modified": datetime.fromtimestamp(st.st_mtime).isoformat() if st is not None else "",
-        "created": datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).isoformat() if st is not None else "",
+        "size_bytes": size,
+        "modified": modified,
+        "created": created,
         "extension": ext,
-        "icon": _icon_for(pathlib.Path(full), is_dir, ext),
+        "icon": _icon_for(is_dir, ext),
         "hidden": bool(attrs & ATTR_HIDDEN) or name.startswith("."),
         "system": bool(attrs & ATTR_SYSTEM),
         "readonly": bool(attrs & ATTR_READONLY),
@@ -74,23 +86,24 @@ def _format_entry(path: pathlib.Path) -> dict:
     return _entry_dict(path.name or str(path), str(path), is_dir, st, path.is_symlink())
 
 
-def _icon_for(path: pathlib.Path, is_dir: bool, ext: str) -> str:
-    if is_dir:
-        return "folder"
-    _image_exts = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".heic", ".svg", ".ico"}
-    _video_exts = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".mpg", ".mpeg"}
-    _audio_exts = {".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".wma", ".opus"}
-    _doc_exts   = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".md", ".csv"}
-    _arch_exts  = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
-    _code_exts  = {".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".json", ".xml", ".yaml", ".yml", ".sh", ".bat"}
-    if ext in _image_exts:  return "image"
-    if ext in _video_exts:  return "video"
-    if ext in _audio_exts:  return "audio"
-    if ext in _doc_exts:    return "document"
-    if ext in _arch_exts:   return "archive"
-    if ext in _code_exts:   return "code"
-    if ext == ".exe":       return "exe"
-    return "file"
+# Where an extension is in two groups, the later one here wins (".ts" is video).
+_ICON_BY_EXT = {
+    ext: icon
+    for icon, exts in (
+        ("code", (".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".json", ".xml", ".yaml", ".yml", ".sh", ".bat")),
+        ("archive", (".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz")),
+        ("document", (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".md", ".csv")),
+        ("audio", (".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".wma", ".opus")),
+        ("video", (".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".mpg", ".mpeg")),
+        ("image", (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".heic", ".svg", ".ico")),
+        ("exe", (".exe",)),
+    )
+    for ext in exts
+}
+
+
+def _icon_for(is_dir: bool, ext: str) -> str:
+    return "folder" if is_dir else _ICON_BY_EXT.get(ext, "file")
 
 
 # ---------------------------------------------------------------------------

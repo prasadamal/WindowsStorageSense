@@ -8,6 +8,7 @@ Run:  uvicorn main:app --host 127.0.0.1 --port 8765
 """
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -732,13 +733,17 @@ def api_register_task(interval_days: int = 7):
 @app.get("/explorer/list")
 def api_explorer_list(path: str, show_hidden: bool = False):
     try:
-        return fe.list_directory(path, show_hidden=show_hidden)
+        listing = fe.list_directory(path, show_hidden=show_hidden)
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
     except NotADirectoryError as e:
         raise HTTPException(400, str(e))
     except PermissionError as e:
         raise HTTPException(403, str(e))
+    # Everything in a listing is already plain text, numbers and booleans. If it
+    # were returned as a dict, FastAPI would check and copy each value first,
+    # which took most of the time on a folder of 100,000 files.
+    return Response(json.dumps(listing, separators=(",", ":")), media_type="application/json")
 
 
 @app.get("/explorer/quick-access")

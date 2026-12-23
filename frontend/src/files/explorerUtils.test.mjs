@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   sortEntries, nextSort, clickSelect, arrowSelect, historyPush, historyGo, newTab, tabTitle,
   parentOf, driveOf, dropMode, canDrop, transferTitle, percent, timeLeft, conflictQuestion,
-  wantsThumbnail, RECYCLE_BIN,
+  wantsThumbnail, RECYCLE_BIN, selectedInOrder, visibleLines, linePieces, scrollForLine,
 } from './explorerUtils.mjs';
 
 const f = (name, extra = {}) => ({ name, path: 'C:\\d\\' + name, is_dir: false, size_bytes: 0, ...extra });
@@ -84,4 +84,57 @@ test('no thumbnails for online-only cloud files', () => {
   assert.equal(wantsThumbnail(f('a.jpg', { icon: 'image' })), true);
   assert.equal(wantsThumbnail(f('a.jpg', { icon: 'image', cloud: 'online' })), false);
   assert.equal(wantsThumbnail(f('a.pdf', { icon: 'document' })), false);
+});
+
+test('modified dates sort by time, with the name as tie-breaker', () => {
+  const list = [
+    f('file 10', { modified: '2026-01-02T10:00:00' }), f('new', { modified: '2026-12-01T00:00:00.5' }),
+    f('file 2', { modified: '2026-01-02T10:00:00' }), f('unknown', { modified: '' }),
+  ];
+  assert.deepEqual(sortEntries(list, 'modified').map((e) => e.name), ['unknown', 'file 2', 'file 10', 'new']);
+  assert.equal(sortEntries(list, 'modified', 'desc')[0].name, 'new');
+});
+
+test('the selection comes out in list order, without items that are gone', () => {
+  assert.deepEqual(selectedInOrder(['a', 'b', 'c'], new Set(['c', 'x', 'a'])), ['a', 'c']);
+  assert.deepEqual(selectedInOrder(['a', 'b'], new Set(['b'])), ['b']);
+  assert.deepEqual(selectedInOrder(['a', 'b'], new Set(['x'])), []);
+  assert.deepEqual(selectedInOrder(['a'], new Set()), []);
+});
+
+test('only the lines near the screen are drawn, anywhere in a huge folder', () => {
+  const at = (offset, count = 100000) => visibleLines({ offset, viewport: 560, size: 28, count });
+  assert.deepEqual(at(-36), { start: 0, end: 40 });
+  for (const offset of [0, 13, 28 * 777, 28 * 50000 + 5, 28 * 100000 - 560]) {
+    const { start, end } = at(offset);
+    assert.ok(start <= Math.floor(offset / 28) && end >= Math.min(100000, Math.ceil((offset + 560) / 28)), `covers ${offset}`);
+    assert.ok(end - start <= 72, 'and draws little else');
+  }
+  assert.equal(at(28 * 100000 - 560).end, 100000);
+  assert.deepEqual(at(0, 3), { start: 0, end: 3 });
+  assert.deepEqual(at(1e6, 3), { start: 3, end: 3 }); // scrolled past the end of a short list
+});
+
+test('drawn lines and gaps always add up to the whole list', () => {
+  const total = (pieces) => pieces.reduce((n, p) => n + (typeof p === 'object' ? p.gap : 1), 0);
+  const drawn = (pieces) => pieces.filter((p) => typeof p === 'number');
+  for (const pinned of [-1, 0, 7, 55, 999]) {
+    const pieces = linePieces({ start: 48, end: 64, count: 1000, pinned });
+    assert.equal(total(pieces), 1000);
+    if (pinned >= 0) assert.ok(drawn(pieces).includes(pinned), 'the line being renamed stays');
+    assert.deepEqual(drawn(pieces), [...drawn(pieces)].sort((a, b) => a - b));
+  }
+  // A short folder opened from far down a long one still shows its items.
+  assert.deepEqual(linePieces({ start: 90000, end: 90048, count: 3 }), [0, 1, 2]);
+  assert.deepEqual(linePieces({ start: 0, end: 48, count: 0 }), []);
+});
+
+test('scrolling to an item', () => {
+  const box = { viewport: 500, size: 28, lead: 36, cover: 28 };
+  assert.equal(scrollForLine({ ...box, line: 3, scrollTop: 0 }), 0); // already in view
+  assert.equal(scrollForLine({ ...box, line: 1000, scrollTop: 0 }), 36 + 1001 * 28 - 500); // just in at the bottom
+  assert.equal(scrollForLine({ ...box, line: 10, scrollTop: 5000 }), 36 + 280 - 28); // clear of the column titles
+  assert.equal(scrollForLine({ ...box, line: 0, scrollTop: 40, block: 'center' }), 0);
+  const middle = scrollForLine({ ...box, line: 1000, scrollTop: 0, block: 'center' });
+  assert.equal(36 + 28000 - middle, 28 + (500 - 28 - 28) / 2);
 });
