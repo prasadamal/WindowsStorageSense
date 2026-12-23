@@ -363,9 +363,8 @@ function keepWindowAlive(win) {
   let reloading = false;
   let crashes = [];
   const reload = () => {
-    reloading = true;
-    win.webContents.forcefullyCrashRenderer();
-    win.webContents.reload();
+    reloading = true;           // loaded again once the hung page is really gone, below:
+    win.webContents.forcefullyCrashRenderer(); // a reload asked for before that is lost
   };
   win.on('unresponsive', async () => {
     if (asking || app.isQuiting) return;
@@ -388,8 +387,9 @@ function keepWindowAlive(win) {
   win.on('responsive', () => asking?.abort());
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error('[window] page process gone:', details.reason);
-    if (reloading) { reloading = false; return; }
-    if (app.isQuiting || win.isDestroyed() || details.reason === 'clean-exit') return;
+    if (app.isQuiting || win.isDestroyed()) return;
+    if (reloading) { reloading = false; win.webContents.reload(); return; }
+    if (details.reason === 'clean-exit') return;
     crashes = [...crashes.filter((t) => Date.now() - t < 60_000), Date.now()];
     if (crashes.length <= 3) { win.webContents.reload(); return; }
     dialog.showMessageBox(win, {
